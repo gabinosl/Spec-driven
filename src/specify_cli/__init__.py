@@ -1891,6 +1891,17 @@ def _path_is_within_prefix(path: Path, prefix: Path) -> bool:
     return common == os.path.normcase(str(prefix))
 
 
+def _resolved_argv0_path(argv0: str | None = None) -> Path:
+    """Resolve the running entrypoint path, consulting PATH for bare commands."""
+    raw = argv0 or sys.argv[0]
+    candidate = Path(raw)
+    if not candidate.is_absolute() and len(candidate.parts) == 1:
+        resolved = shutil.which(raw) or shutil.which("specify")
+        if resolved:
+            return Path(resolved).resolve()
+    return candidate.resolve()
+
+
 def _git_ancestor(path: Path) -> Path | None:
     """Return the closest ancestor that looks like a git worktree root."""
     for ancestor in [path, *path.parents]:
@@ -1971,7 +1982,7 @@ def _detect_install_method(
 
     When `include_signals=True`, also return `_DetectionSignals`.
     """
-    argv0_path = Path(argv0 or sys.argv[0]).resolve()
+    argv0_path = _resolved_argv0_path(argv0)
     argv0_resolved = str(argv0_path)
 
     # --- Tier 1: path prefix match ---
@@ -2258,7 +2269,7 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
     cannot hot-swap the running module after the installer has replaced it —
     only a fresh process picks up the new binary.
     """
-    argv0 = Path(sys.argv[0]).resolve()
+    argv0 = _resolved_argv0_path()
     specify_bin = (
         str(argv0)
         if argv0.exists() and argv0.is_file() and os.access(argv0, os.X_OK)
@@ -2401,6 +2412,22 @@ def _emit_failure(
                 "plan and installer_exit to be set"
             )
         argv_str = shlex.join(plan.installer_argv) if plan.installer_argv else ""
+        if installer_exit == 124:
+            timeout_value = os.environ.get("SPECIFY_UPGRADE_TIMEOUT_SECS", "(unknown)")
+            console.print(
+                "Upgrade timed out while waiting for the installer subprocess.",
+                soft_wrap=True,
+            )
+            console.print(
+                f"Configured timeout: SPECIFY_UPGRADE_TIMEOUT_SECS={timeout_value}",
+                soft_wrap=True,
+            )
+            console.print(
+                f"Try again or run the command manually: {argv_str}",
+                soft_wrap=True,
+            )
+            console.print(_rollback_hint(plan), soft_wrap=True)
+            return
         console.print(
             f"Upgrade failed. Installer exit code: {installer_exit}.",
             soft_wrap=True,

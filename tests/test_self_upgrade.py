@@ -138,6 +138,17 @@ class TestDetection_UvTool:
         result = _detect_install_method(include_signals=False)
         assert isinstance(result, _InstallMethod)
 
+    def test_bare_argv0_is_resolved_via_path_lookup(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        fake_dir = tmp_path / ".local" / "share" / "uv" / "tools" / "specify-cli" / "bin"
+        fake_dir.mkdir(parents=True)
+        fake_specify = fake_dir / "specify"
+        fake_specify.write_text("#!/usr/bin/env python\n")
+        monkeypatch.setattr("sys.argv", ["specify"])
+        with patch("specify_cli.shutil.which", side_effect=lambda name: str(fake_specify) if name == "specify" else None):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UV_TOOL
+
     def test_prefix_match_does_not_accept_sibling_directory(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HOME", str(tmp_path))
         fake_dir = tmp_path / ".local" / "share" / "uv" / "tools" / "specify-cli2" / "bin"
@@ -695,6 +706,23 @@ class TestInstallerFailed:
             mock_run.side_effect = [_completed_process(127)]
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 127
+
+    def test_installer_timeout_prints_timeout_specific_message(
+        self, uv_tool_argv0, clean_environ, monkeypatch
+    ):
+        monkeypatch.setenv("SPECIFY_UPGRADE_TIMEOUT_SECS", "12")
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [_completed_process(124)]
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 124
+        out = strip_ansi(result.output)
+        assert "Upgrade timed out while waiting for the installer subprocess." in out
+        assert "SPECIFY_UPGRADE_TIMEOUT_SECS=12" in out
 
     def test_pipx_failure_prints_pipx_rollback_hint(self, pipx_argv0, clean_environ):
         with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
