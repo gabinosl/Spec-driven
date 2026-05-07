@@ -1913,6 +1913,18 @@ def _looks_like_specify_entrypoint(path: Path) -> bool:
     return path.name.lower() in {"specify", "specify.exe"}
 
 
+def _uv_tool_list_contains_specify_cli(stdout: str) -> bool:
+    """Return whether `uv tool list` output includes an exact `specify-cli` entry."""
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        first_token = line.split(None, 1)[0]
+        if first_token == "specify-cli":
+            return True
+    return False
+
+
 def _git_ancestor(path: Path) -> Path | None:
     """Return the closest ancestor that looks like a git worktree root."""
     for ancestor in [path, *path.parents]:
@@ -2044,7 +2056,9 @@ def _detect_install_method(
                 env=_scrubbed_env(),
                 check=False,
             )
-            if result.returncode == 0 and "specify-cli" in (result.stdout or ""):
+            if result.returncode == 0 and _uv_tool_list_contains_specify_cli(
+                result.stdout or ""
+            ):
                 method = _InstallMethod.UV_TOOL
                 if include_signals:
                     return method, _DetectionSignals(

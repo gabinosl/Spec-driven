@@ -161,6 +161,58 @@ class TestDetection_UvTool:
             method = _detect_install_method()
         assert method == _InstallMethod.UNSUPPORTED
 
+    def test_tier3_uv_tool_when_registry_lists_exact_name(
+        self,
+        unsupported_argv0,
+    ):
+        def fake_which(name):
+            return "/usr/bin/uv" if name == "uv" else None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[:3] == ["/usr/bin/uv", "tool", "list"]:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="specify-cli v0.7.6\nother-tool v1.2.3\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method, signals = _detect_install_method(include_signals=True)
+        assert method == _InstallMethod.UV_TOOL
+        assert signals.matched_tier == 3
+        assert "uv tool list" in signals.installer_registries_consulted
+
+    def test_tier3_uv_tool_ignores_substring_false_positive(
+        self,
+        unsupported_argv0,
+    ):
+        def fake_which(name):
+            return "/usr/bin/uv" if name == "uv" else None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[:3] == ["/usr/bin/uv", "tool", "list"]:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="my-specify-cli-helper v0.1.0\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UNSUPPORTED
+
 
 class TestArgvAssembly_UvTool:
     """uv-tool installer argv shape."""
