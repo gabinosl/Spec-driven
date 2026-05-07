@@ -27,6 +27,7 @@ Or install globally:
 """
 
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -37,8 +38,11 @@ import json5
 import stat
 import shlex
 import urllib.error
+import urllib.parse
 import urllib.request
 import yaml
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
@@ -1786,6 +1790,690 @@ def _fetch_latest_release_tag() -> tuple[str | None, str | None]:
         return None, "offline or timeout"
 
 
+_INSTALLER_PATH_PREFIXES: dict[str, list[str]] = {
+    "uv-tool": [
+        "~/.local/share/uv/tools/specify-cli/",
+        "%LOCALAPPDATA%\\uv\\tools\\specify-cli\\",
+    ],
+    "pipx": [
+        "~/.local/pipx/venvs/specify-cli/",
+        "%LOCALAPPDATA%\\pipx\\venvs\\specify-cli\\",
+    ],
+    "uvx-ephemeral": [
+        "~/.cache/uv/archive-v0/",
+        "%LOCALAPPDATA%\\uv\\cache\\archive-v0\\",
+    ],
+}
+
+_RESOLUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "offline or timeout",
+        "rate limited (try setting GH_TOKEN or GITHUB_TOKEN)",
+    }
+)
+
+_EXECUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "installer-missing",
+        "installer-failed",
+        "verification-mismatch",
+    }
+)
+
+
+class _InstallMethod(str, Enum):
+    """Classify the runtime environment for `specify self upgrade`.
+
+    String-valued so that f-string rendering uses the hyphenated lowercase
+    token directly (no .value ceremony). Exactly one member returned per
+    invocation.
+    """
+
+    UV_TOOL = "uv-tool"
+    PIPX = "pipx"
+    UVX_EPHEMERAL = "uvx-ephemeral"
+    SOURCE_CHECKOUT = "source-checkout"
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass(frozen=True)
+class _UpgradePlan:
+    """Frozen snapshot of the upgrade decision.
+
+    Produced once per invocation by _build_upgrade_plan; consumed by both the
+    preview (--dry-run) path and the bare-apply path. installer_argv is None
+    iff method is UVX_EPHEMERAL / SOURCE_CHECKOUT / UNSUPPORTED.
+    """
+
+    method: _InstallMethod
+    current_version: str
+    target_tag: str
+    installer_argv: list[str] | None
+    preview_summary: str
+    pre_upgrade_snapshot: str
+
+
+@dataclass(frozen=True)
+class _UpgradeOutcome:
+    """Frozen snapshot of the installer run.
+
+    reconciliation_needed is True iff installer_exit_code == 0 AND
+    verified_version != plan.target_tag. failure_category is one of
+    strings (installer-missing / installer-failed /
+    verification-mismatch) or None on success.
+    """
+
+    installer_exit_code: int | None
+    verified_version: str | None
+    reconciliation_needed: bool
+    failure_category: str | None
+
+
+@dataclass(frozen=True)
+class _DetectionSignals:
+    """Test-only record describing which detection tier fired.
+
+    Production call sites discard this (default return of
+    _detect_install_method is a bare _InstallMethod); tests pass
+    include_signals=True to retrieve the pair and assert on the chosen tier.
+    """
+
+    sys_argv0: str
+    matched_tier: int | None
+    matched_prefix: str | None
+    editable_marker_seen: bool
+    installer_registries_consulted: list[str]
+    resolved_method: _InstallMethod
+
+
+def _scrubbed_env() -> dict[str, str]:
+    """Return a copy of os.environ with GitHub token env vars removed.
+
+    Used for both installer invocation and the post-upgrade
+    verification child process so neither inherits tokens it does not need.
+    """
+
+    return {
+        k: v for k, v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}
+    }
+
+
+_TAG_REGEX = re.compile(r"^v\d+\.\d+\.\d+(?:[a-z0-9.+\-]*)?$")
+
+
+def _validate_tag(tag: str) -> str:
+    """Validate a user-supplied --tag value.
+
+    Accepts vX.Y.Z plus optional PEP-440-ish suffix (dev0, rc1, beta.1,
+    +build.42). Rejects everything else (including bare 'latest', hash refs,
+    branch names, or a numeric version without the 'v' prefix).
+    """
+    if not _TAG_REGEX.match(tag):
+        raise typer.BadParameter("Invalid --tag: expected vMAJOR.MINOR.PATCH[suffix]")
+
+    return tag
+
+
+def _expand_prefix(prefix: str) -> Path:
+    """Expand ~ and %LOCALAPPDATA% style tokens in a prefix string to a Path.
+
+    Safe to call on POSIX with Windows-style prefixes (the expansion is a
+    no-op and the resulting Path will simply not match anything on disk).
+    """
+
+    expanded = os.path.expandvars(os.path.expanduser(prefix))
+    return Path(expanded).resolve() if Path(expanded).is_absolute() else Path(expanded)
+
+
+def _git_ancestor(path: Path) -> Path | None:
+    """Return the closest ancestor that looks like a git worktree root."""
+    for ancestor in [path, *path.parents]:
+        if (ancestor / ".git").exists():
+            return ancestor
+    return None
+
+
+def _editable_direct_url_path() -> Path | None:
+    """Return the editable checkout root recorded in direct_url.json, if any."""
+    import importlib.metadata as _md
+
+    try:
+        dist = _md.distribution("specify-cli")
+    except _md.PackageNotFoundError:
+        return None
+
+    payload = dist.read_text("direct_url.json")
+    if not payload:
+        return None
+
+    try:
+        data = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+
+    if not data.get("dir_info", {}).get("editable"):
+        return None
+
+    url = data.get("url")
+    if not isinstance(url, str):
+        return None
+
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "file":
+        return None
+
+    url_path = urllib.request.url2pathname(urllib.parse.unquote(parsed.path))
+    if parsed.netloc and parsed.netloc not in {"", "localhost"}:
+        url_path = f"//{parsed.netloc}{url_path}"
+
+    try:
+        return Path(url_path).resolve()
+    except OSError:
+        return None
+
+
+def _editable_marker_seen() -> bool:
+    """Return True if specify-cli's installed files live under a git worktree.
+
+    Detects `pip install -e .` style editable installs by walking the dist's
+    file list for any path whose ancestor contains a `.git` directory.
+    Returns False when metadata is unreadable or no git ancestor is present.
+    """
+    import importlib.metadata as _md
+
+    editable_root = _editable_direct_url_path()
+    if editable_root is not None and _git_ancestor(editable_root) is not None:
+        return True
+
+    try:
+        dist = _md.distribution("specify-cli")
+    except _md.PackageNotFoundError:
+        return False
+    files = dist.files or []
+    for f in files:
+        abs_path = Path(dist.locate_file(f)).resolve()
+        if _git_ancestor(abs_path) is not None:
+            return True
+    return False
+
+
+def _detect_install_method(
+    argv0: str | None = None,
+    include_signals: bool = False,
+) -> "_InstallMethod | tuple[_InstallMethod, _DetectionSignals]":
+    """Classify the current runtime into exactly one _InstallMethod.
+
+    Tiers:
+      1. sys.argv[0] path prefix match against _INSTALLER_PATH_PREFIXES.
+      2. Editable-install marker (.git ancestor in dist files).
+      3. PATH + installer registry reconciliation (uv tool list / pipx list).
+      Fallthrough -> UNSUPPORTED.
+
+    When include_signals=True returns (_InstallMethod, _DetectionSignals) so
+    tests can assert on which tier fired. Detection is deterministic — no
+    wall-clock, no randomness.
+    """
+    argv0_resolved = str(Path(argv0 or sys.argv[0]).resolve())
+
+    # --- Tier 1: path prefix match ---
+    for method_str, prefixes in _INSTALLER_PATH_PREFIXES.items():
+        for prefix in prefixes:
+            expanded = _expand_prefix(prefix)
+            if argv0_resolved.startswith(str(expanded)):
+                method = _InstallMethod(method_str)
+                if include_signals:
+                    return method, _DetectionSignals(
+                        sys_argv0=argv0_resolved,
+                        matched_tier=1,
+                        matched_prefix=prefix,
+                        editable_marker_seen=False,
+                        installer_registries_consulted=[],
+                        resolved_method=method,
+                    )
+                return method
+
+    # --- Tier 2: editable install marker ---
+    if _editable_marker_seen():
+        method = _InstallMethod.SOURCE_CHECKOUT
+        if include_signals:
+            return method, _DetectionSignals(
+                sys_argv0=argv0_resolved,
+                matched_tier=2,
+                matched_prefix=None,
+                editable_marker_seen=True,
+                installer_registries_consulted=[],
+                resolved_method=method,
+            )
+        return method
+
+    # --- Tier 3: PATH + registry reconciliation ---
+    consulted: list[str] = []
+    uv_bin = shutil.which("uv")
+    if uv_bin is not None:
+        consulted.append("uv tool list")
+        try:
+            result = subprocess.run(
+                [uv_bin, "tool", "list"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=_scrubbed_env(),
+                check=False,
+            )
+            if result.returncode == 0 and "specify-cli" in (result.stdout or ""):
+                method = _InstallMethod.UV_TOOL
+                if include_signals:
+                    return method, _DetectionSignals(
+                        sys_argv0=argv0_resolved,
+                        matched_tier=3,
+                        matched_prefix=None,
+                        editable_marker_seen=False,
+                        installer_registries_consulted=consulted,
+                        resolved_method=method,
+                    )
+                return method
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    pipx_bin = shutil.which("pipx")
+    if pipx_bin is not None:
+        consulted.append("pipx list --json")
+        try:
+            result = subprocess.run(
+                [pipx_bin, "list", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                env=_scrubbed_env(),
+                check=False,
+            )
+            if result.returncode == 0 and "specify-cli" in (result.stdout or ""):
+                method = _InstallMethod.PIPX
+                if include_signals:
+                    return method, _DetectionSignals(
+                        sys_argv0=argv0_resolved,
+                        matched_tier=3,
+                        matched_prefix=None,
+                        editable_marker_seen=False,
+                        installer_registries_consulted=consulted,
+                        resolved_method=method,
+                    )
+                return method
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    # Fallthrough
+    method = _InstallMethod.UNSUPPORTED
+    if include_signals:
+        return method, _DetectionSignals(
+            sys_argv0=argv0_resolved,
+            matched_tier=None,
+            matched_prefix=None,
+            editable_marker_seen=False,
+            installer_registries_consulted=consulted,
+            resolved_method=method,
+        )
+    return method
+
+
+_GITHUB_SOURCE_URL = "git+https://github.com/github/spec-kit.git"
+
+
+def _assemble_installer_argv(
+    method: _InstallMethod, target_tag: str
+) -> list[str] | None:
+    """Build the installer subprocess argv for the given method and tag.
+
+    Returns None for non-upgradable methods (UVX_EPHEMERAL, SOURCE_CHECKOUT,
+    UNSUPPORTED) so the caller routes to _emit_guidance instead. argv is
+    always a list[str] for shell=False invocation.
+    """
+    source_spec = f"{_GITHUB_SOURCE_URL}@{target_tag}"
+
+    if method == _InstallMethod.UV_TOOL:
+        uv_bin = shutil.which("uv") or "uv"  # resolve at invocation time too
+        return [
+            uv_bin,
+            "tool",
+            "install",
+            "--force",
+            "--from",
+            source_spec,
+            "specify-cli",
+        ]
+
+    if method == _InstallMethod.PIPX:
+        # pipx 1.5+ removed `--spec`; PACKAGE_SPEC is now positional and the
+        # package name is auto-detected from the source's pyproject.toml.
+        pipx_bin = shutil.which("pipx") or "pipx"
+        return [
+            pipx_bin,
+            "install",
+            "--force",
+            source_spec,
+        ]
+
+    return None
+
+
+def _method_label(method: _InstallMethod) -> str:
+    """Render a method enum as the human label used in notices (contracts §Output shapes)."""
+    return {
+        _InstallMethod.UV_TOOL: "uv tool",
+        _InstallMethod.PIPX: "pipx",
+        _InstallMethod.UVX_EPHEMERAL: "uvx (ephemeral)",
+        _InstallMethod.SOURCE_CHECKOUT: "source checkout",
+        _InstallMethod.UNSUPPORTED: "unsupported",
+    }[method]
+
+
+def _build_upgrade_plan(
+    target_tag_override: str | None,
+) -> tuple[_UpgradePlan | None, str | None]:
+    """Build a _UpgradePlan or return (None, failure_reason).
+
+    failure_reason is one of the resolver categories
+    when _fetch_latest_release_tag cannot produce a tag AND no override was
+    supplied. When target_tag_override is a valid pinned tag, the network
+    resolver is NOT called — this keeps `--dry-run --tag X` fast and network-free.
+
+    The orchestrator branches on the (plan, reason) tuple:
+      - (plan, None)  -> proceed to preview / apply path
+      - (None, reason) -> emit resolution-failure output + exit non-zero
+    """
+    if target_tag_override is not None:
+        target_tag = target_tag_override
+    else:
+        tag, failure_reason = _fetch_latest_release_tag()
+        if tag is None:
+            return None, failure_reason  # surfaces as exit 1 in the orchestrator
+        target_tag = tag
+
+    method = _detect_install_method()
+    current = _get_installed_version()
+    argv = _assemble_installer_argv(method, target_tag)
+
+    preview = (
+        f"Detected install method: {_method_label(method)}\n"
+        f"Current version: {current}\n"
+        f"Target version: {target_tag}\n"
+        f"Command that would be executed: "
+        f"{shlex.join(argv) if argv is not None else '(none — non-upgradable path)'}"
+    )
+
+    plan = _UpgradePlan(
+        method=method,
+        current_version=current,
+        target_tag=target_tag,
+        installer_argv=argv,
+        preview_summary=preview,
+        pre_upgrade_snapshot=current,
+    )
+    return plan, None
+
+
+def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
+    """Invoke the installer subprocess.
+
+    Returns None if the installer binary is not found on PATH (caller routes
+    to installer-missing output with exit 3). Returns a CompletedProcess for
+    every other case including non-zero exit — caller inspects returncode.
+
+    stdout/stderr are inherited (not captured) so the user sees installer
+    progress in real time. The child environment has GH_TOKEN /
+    GITHUB_TOKEN removed.
+
+    Timeout: by default the subprocess runs with no timeout — installer
+    operations (dependency resolution, large wheel downloads) can legitimately
+    take many minutes. Set the env var SPECIFY_UPGRADE_TIMEOUT_SECS to an
+    integer/float to enforce a hard cap; on timeout we return a synthetic
+    CompletedProcess with returncode=124 so the orchestrator surfaces the
+    same installer-failed code path the user already understands. An
+    unparseable or non-positive value is silently ignored (no timeout).
+    """
+    if plan.installer_argv is None:
+        # Internal routing error: the orchestrator must route non-upgradable
+        # methods to _emit_guidance and never reach this function. Use a real
+        # raise (not assert) so the guard survives `python -O`.
+        raise RuntimeError(
+            "internal routing error: _run_installer received a plan without an "
+            "installer_argv (non-upgradable methods must route to _emit_guidance)"
+        )
+
+    # Use the argv assembled at plan-build time verbatim. The pre-execution
+    # notice and the actual subprocess argv must be byte-for-byte identical;
+    # any re-resolution here would risk diverging from what the user just
+    # saw printed. A lightweight pre-flight via `shutil.which` short-circuits
+    # the obvious "binary disappeared" case before spawning, and the
+    # try/except below catches the residual race window.
+    installer_name = Path(plan.installer_argv[0]).name
+    if shutil.which(installer_name) is None:
+        return None  # signals installer-missing to caller
+
+    timeout_raw = os.environ.get("SPECIFY_UPGRADE_TIMEOUT_SECS")
+    timeout: float | None = None
+    if timeout_raw is not None:
+        try:
+            timeout = float(timeout_raw)
+            if timeout <= 0:
+                timeout = None
+        except ValueError:
+            timeout = None
+
+    try:
+        return subprocess.run(
+            plan.installer_argv,
+            shell=False,
+            check=False,
+            env=_scrubbed_env(),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        # Surface as installer-failed via a synthetic CompletedProcess with a
+        # non-zero exit code so the orchestrator's installer-failed path emits
+        # the manual-retry argv + rollback hint.
+        return subprocess.CompletedProcess(
+            args=plan.installer_argv,
+            returncode=124,  # POSIX-ish convention for "timeout"
+            stdout=None,
+            stderr=None,
+        )
+    except (FileNotFoundError, OSError):
+        return None  # disappeared between pre-flight and exec
+
+
+_VERIFY_VERSION_REGEX = re.compile(r"specify (\S+)")
+
+
+def _verify_upgrade(plan: _UpgradePlan) -> str | None:
+    """Spawn a child `specify --version` and parse its output.
+
+    Returns the version string on success, None on parse failure, timeout,
+    or missing binary. Caller compares the returned version to plan.target_tag
+    and raises verification-mismatch if they differ.
+
+    Uses a child process (not in-process importlib.metadata) because Python
+    cannot hot-swap the running module after the installer has replaced it —
+    only a fresh process picks up the new binary.
+    """
+    specify_bin = shutil.which("specify")
+    if specify_bin is None:
+        return None
+    try:
+        result = subprocess.run(
+            [specify_bin, "--version"],
+            shell=False,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=_scrubbed_env(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    match = _VERIFY_VERSION_REGEX.search(result.stdout or "")
+    return match.group(1) if match else None
+
+
+def _source_checkout_path() -> Path | None:
+    """Best-effort: return the working-tree root for editable installs."""
+    import importlib.metadata as _md
+
+    editable_root = _editable_direct_url_path()
+    if editable_root is not None:
+        git_root = _git_ancestor(editable_root)
+        if git_root is not None:
+            return git_root
+
+    try:
+        dist = _md.distribution("specify-cli")
+    except _md.PackageNotFoundError:
+        return None
+    files = dist.files or []
+    for f in files:
+        try:
+            abs_path = Path(dist.locate_file(f)).resolve()
+        except Exception:
+            continue
+        git_root = _git_ancestor(abs_path)
+        if git_root is not None:
+            return git_root
+    return None
+
+
+def _emit_guidance(method: _InstallMethod, target_tag: str) -> None:
+    """Print path-specific guidance for non-upgradable install methods."""
+    if method == _InstallMethod.UVX_EPHEMERAL:
+        console.print(
+            "Running via uvx (ephemeral); the next uvx invocation already "
+            "resolves to latest — no upgrade action needed.",
+            soft_wrap=True,
+        )
+        return
+
+    if method == _InstallMethod.SOURCE_CHECKOUT:
+        tree = _source_checkout_path()
+        tree_str = str(tree) if tree else "(path unavailable)"
+        console.print(
+            f"Running from a source checkout at {tree_str}; "
+            f"upgrade by running: git pull && pip install -e .",
+            soft_wrap=True,
+        )
+        return
+
+    if method == _InstallMethod.UNSUPPORTED:
+        console.print(
+            "Could not identify your install method automatically; "
+            "run one of the following manually:",
+            soft_wrap=True,
+        )
+        console.print(
+            f"  uv tool install --force --from "
+            f"git+https://github.com/github/spec-kit.git@{target_tag} specify-cli",
+            soft_wrap=True,
+        )
+        console.print(
+            f"  pipx install --force "
+            f"git+https://github.com/github/spec-kit.git@{target_tag}",
+            soft_wrap=True,
+        )
+        return
+
+    raise RuntimeError(
+        f"internal routing error: _emit_guidance called on upgradable method: {method}"
+    )
+
+
+def _rollback_hint(plan: _UpgradePlan) -> str:
+    """Construct the rollback-suggestion line.
+
+    Never a destructive action — always a command the user can run by hand.
+    Uses the pre-upgrade version snapshot captured before the installer ran;
+    when that snapshot is 'unknown' the hint degrades to a releases-page
+    pointer rather than printing a malformed git ref.
+    """
+    if plan.pre_upgrade_snapshot == "unknown":
+        return (
+            "Could not determine the previous version; "
+            "reinstall manually from: https://github.com/github/spec-kit/releases"
+        )
+    return (
+        f"To pin back to the previous version: uv tool install --force --from "
+        f"git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot} "
+        f"specify-cli"
+    )
+
+
+def _emit_failure(
+    category: str,
+    plan: _UpgradePlan | None = None,
+    installer_exit: int | None = None,
+    installer_name: str | None = None,
+    verified_version: str | None = None,
+) -> None:
+    """Render the user-visible failure output for any documented category.
+
+    Resolver categories are forwarded as-is so the failure vocabulary stays
+    identical between `self check` and `self upgrade`. Execution categories
+    (installer-missing, installer-failed, verification-mismatch) format
+    their own multi-line block including a manual-retry argv and rollback
+    hint where applicable.
+    """
+    if (
+        category in _RESOLUTION_FAILURE_CATEGORIES
+        or category.startswith("HTTP ")
+        or category.startswith("http-")
+    ):
+        console.print(f"Upgrade aborted: {category}", soft_wrap=True)
+        return
+
+    if category == "installer-missing":
+        name = installer_name or "(unknown)"
+        console.print(
+            f"Installer {name} not found on PATH; reinstall it and retry.",
+            soft_wrap=True,
+        )
+        return
+
+    if category == "installer-failed":
+        if plan is None or installer_exit is None:
+            raise RuntimeError(
+                "internal routing error: installer-failed requires both "
+                "plan and installer_exit to be set"
+            )
+        argv_str = shlex.join(plan.installer_argv) if plan.installer_argv else ""
+        console.print(
+            f"Upgrade failed. Installer exit code: {installer_exit}.",
+            soft_wrap=True,
+        )
+        console.print(
+            f"Try again or run the command manually: {argv_str}",
+            soft_wrap=True,
+        )
+        console.print(_rollback_hint(plan), soft_wrap=True)
+        return
+
+    if category == "verification-mismatch":
+        if plan is None:
+            raise RuntimeError(
+                "internal routing error: verification-mismatch requires plan to be set"
+            )
+        verified_str = verified_version or "(unknown)"
+        console.print(
+            f"Verification failed: installer reported success but "
+            f"'specify --version' resolves to {verified_str} "
+            f"(expected {plan.target_tag}).",
+            soft_wrap=True,
+        )
+        console.print(
+            "The new version may take effect on your next invocation.",
+            soft_wrap=True,
+        )
+        return
+
+    raise RuntimeError(f"Unknown failure category: {category!r}")
+
+
 # ===== Self Commands =====
 self_app = typer.Typer(
     name="self",
@@ -1844,20 +2532,142 @@ def self_check() -> None:
 
 
 @self_app.command("upgrade")
-def self_upgrade() -> None:
-    """Reserved command surface for self-upgrade; not implemented in this release.
+def self_upgrade(
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print the preview (method, current, target, installer argv) and "
+        "exit 0 without launching any subprocess.",
+    ),
+    tag: Optional[str] = typer.Option(
+        None,
+        "--tag",
+        help="Pin the target version (vX.Y.Z[suffix]). Without --tag, the "
+        "latest stable release is resolved via GitHub Releases.",
+        callback=lambda v: _validate_tag(v) if v is not None else None,
+    ),
+) -> None:
+    """Upgrade specify-cli to the latest release (or a pinned --tag).
 
-    This command is a documented non-destructive stub in this release: it
-    performs no outbound network request, no install-method detection, and
-    invokes no installer. It prints a three-line guidance message and exits 0.
-    Actual self-upgrade is planned as follow-up work.
+    Bare invocation executes immediately with no confirmation prompt, matching
+    pip install -U / uv tool upgrade / npm update conventions. Use --dry-run
+    to preview without mutating anything. See `specify self check` for the
+    non-destructive read-only counterpart.
 
-    Use `specify self check` today to see whether a newer release is available
-    and to get a copy-pasteable reinstall command.
+    Detection classifies the runtime into uv-tool / pipx / uvx-ephemeral /
+    source-checkout / unsupported. Only uv-tool and pipx are upgraded
+    automatically; the other three paths print path-specific guidance and
+    exit 0.
+
+    Exit codes:
+      0  success or no-op-success (already on latest, --dry-run, or
+         non-upgradable path with guidance shown)
+      1  target-tag resolution failure or --tag regex validation failure
+      2  verification mismatch (installer exited 0 but `specify --version`
+         does not resolve to the target tag)
+      3  installer binary not found on PATH
+      124  installer subprocess timed out (only when SPECIFY_UPGRADE_TIMEOUT_SECS is set)
+      other  installer exit code propagated verbatim
+
+    Environment variables:
+      SPECIFY_UPGRADE_TIMEOUT_SECS  Optional integer/float seconds. Caps how
+        long the installer subprocess may run. Unset (default) means no
+        timeout — interrupt with Ctrl+C if the installer hangs.
     """
-    console.print("specify self upgrade is not implemented yet.")
-    console.print("Run 'specify self check' to see whether a newer release is available.")
-    console.print("Actual self-upgrade is planned as follow-up work.")
+    plan, failure_reason = _build_upgrade_plan(target_tag_override=tag)
+
+    # Resolver could not produce a tag → surface the categorized failure
+    # and exit non-zero so scripts notice (action-oriented unlike `self check`).
+    if plan is None:
+        if failure_reason is None:
+            # _build_upgrade_plan's contract: if plan is None, failure_reason
+            # is set. Defend explicitly so the guard survives `python -O`.
+            raise RuntimeError(
+                "internal contract violation: _build_upgrade_plan returned (None, None)"
+            )
+        _emit_failure(failure_reason)
+        raise typer.Exit(1)
+
+    # --dry-run preview path. Non-upgradable methods still emit guidance
+    # rather than a fake preview block — there is nothing to preview when
+    # there is nothing the CLI would launch.
+    if dry_run:
+        if plan.method in (
+            _InstallMethod.UVX_EPHEMERAL,
+            _InstallMethod.SOURCE_CHECKOUT,
+            _InstallMethod.UNSUPPORTED,
+        ):
+            _emit_guidance(plan.method, plan.target_tag)
+            raise typer.Exit(0)
+        console.print("Dry run — no changes will be made.")
+        for line in plan.preview_summary.splitlines():
+            console.print(line)
+        raise typer.Exit(0)
+
+    # Non-upgradable runtime: never launch an installer regardless of flags.
+    if plan.method in (
+        _InstallMethod.UVX_EPHEMERAL,
+        _InstallMethod.SOURCE_CHECKOUT,
+        _InstallMethod.UNSUPPORTED,
+    ):
+        _emit_guidance(plan.method, plan.target_tag)
+        raise typer.Exit(0)
+
+    # No-op success when the user is already on the latest tag.
+    latest_normalized = _normalize_tag(plan.target_tag)
+    if plan.current_version != "unknown" and not _is_newer(
+        latest_normalized, plan.current_version
+    ):
+        console.print(f"Already on latest release: {plan.target_tag}")
+        raise typer.Exit(0)
+
+    # One-line pre-execution notice so the user sees exactly what will run
+    # before the installer's own output starts streaming.
+    argv_str = shlex.join(plan.installer_argv) if plan.installer_argv else ""
+    console.print(
+        f"Upgrading specify-cli {plan.current_version} → {plan.target_tag} "
+        f"via {_method_label(plan.method)}: {argv_str}",
+        soft_wrap=True,
+    )
+
+    # Launch the installer. Stdout/stderr stream through (no capture) so the
+    # user sees real-time progress. We never pass shell=True.
+    completed = _run_installer(plan)
+
+    if completed is None:
+        installer_name = (
+            Path(plan.installer_argv[0]).name if plan.installer_argv else None
+        )
+        _emit_failure("installer-missing", plan=plan, installer_name=installer_name)
+        raise typer.Exit(3)
+
+    if completed.returncode != 0:
+        _emit_failure(
+            "installer-failed",
+            plan=plan,
+            installer_exit=completed.returncode,
+        )
+        raise typer.Exit(completed.returncode)
+
+    # Verify in a child process: this Python process is still running the
+    # pre-upgrade module, so importlib.metadata would lie. A fresh `specify
+    # --version` is the only signal that the new binary is actually live.
+    verified = _verify_upgrade(plan)
+    if verified is None or _normalize_tag(plan.target_tag) != verified:
+        _emit_failure(
+            "verification-mismatch",
+            plan=plan,
+            verified_version=verified,
+        )
+        raise typer.Exit(2)
+
+    console.print(
+        f"Upgraded specify-cli: {plan.pre_upgrade_snapshot} → {verified}",
+        soft_wrap=True,
+    )
+
+
+
 
 
 # ===== Extension Commands =====
