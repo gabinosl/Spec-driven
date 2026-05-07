@@ -1,24 +1,7 @@
-"""Tests for the `specify self upgrade` actual-upgrade implementation (Phase 2).
+"""Tests for `specify self upgrade`.
 
-Network + subprocess isolation contract:
-  - Every `subprocess.run` call MUST be patched via unittest.mock.
-  - Every `shutil.which` call MUST be patched.
-  - Every `urllib.request.urlopen` call MUST be patched (inherits from Phase 1).
-  - No real network traffic, no real subprocess execution, no filesystem
-    writes outside the test's own tmp_path fixture.
-
-Phase-1 byte-identity gate:
-  - `tests/test_upgrade.py` covers `specify self check` and must pass
-    unmodified on this branch — except for the removal of
-    `TestSelfUpgradeStub` (the Phase-1 stub is the thing being replaced
-    by this feature).
-
-This file is the TDD red phase. Tests reference Phase-2 symbols
-(`_InstallMethod`, `_UpgradePlan`, `_detect_install_method`, etc.)
-that are added during Phase 2 implementation.
-Until those symbols exist the import block at the top of this file
-will fail and pytest will mark every case as a collection error.
-That failure mode IS the red phase — proceed to implementation.
+These cases patch subprocess, PATH lookup, and release-tag resolution so the
+suite stays isolated from the real environment.
 """
 
 import json
@@ -29,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from specify_cli import (  # noqa: F401 — symbols added in Phase 2
+from specify_cli import (
     _InstallMethod,
     _UpgradePlan,
     _UpgradeOutcome,
@@ -56,11 +39,6 @@ SENTINEL_GH_TOKEN = "SENTINEL-GH-TOKEN-VALUE"
 SENTINEL_GITHUB_TOKEN = "SENTINEL-GITHUB-TOKEN-VALUE"
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _mock_urlopen_response(payload: dict) -> MagicMock:
     """Build a urlopen() context-manager mock whose .read() returns the JSON payload."""
     body = json.dumps(payload).encode("utf-8")
@@ -82,11 +60,6 @@ def _completed_process(
         stdout=stdout,
         stderr=stderr,
     )
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -147,11 +120,6 @@ def unsupported_argv0(monkeypatch, tmp_path):
     fake_specify.write_text("#!/usr/bin/env python\n")
     monkeypatch.setattr("sys.argv", [str(fake_specify)])
     return fake_specify
-
-
-# ===========================================================================
-# Phase 3 — User Story 1: `uv tool` immediate upgrade (P1, MVP)
-# ===========================================================================
 
 
 class TestDetection_UvTool:

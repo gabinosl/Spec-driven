@@ -1822,12 +1822,7 @@ _EXECUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
 
 
 class _InstallMethod(str, Enum):
-    """Classify the runtime environment for `specify self upgrade`.
-
-    String-valued so that f-string rendering uses the hyphenated lowercase
-    token directly (no .value ceremony). Exactly one member returned per
-    invocation.
-    """
+    """Install-method classification for `specify self upgrade`."""
 
     UV_TOOL = "uv-tool"
     PIPX = "pipx"
@@ -1838,12 +1833,7 @@ class _InstallMethod(str, Enum):
 
 @dataclass(frozen=True)
 class _UpgradePlan:
-    """Frozen snapshot of the upgrade decision.
-
-    Produced once per invocation by _build_upgrade_plan; consumed by both the
-    preview (--dry-run) path and the bare-apply path. installer_argv is None
-    iff method is UVX_EPHEMERAL / SOURCE_CHECKOUT / UNSUPPORTED.
-    """
+    """Resolved upgrade decision shared by preview and apply paths."""
 
     method: _InstallMethod
     current_version: str
@@ -1855,13 +1845,7 @@ class _UpgradePlan:
 
 @dataclass(frozen=True)
 class _UpgradeOutcome:
-    """Frozen snapshot of the installer run.
-
-    reconciliation_needed is True iff installer_exit_code == 0 AND
-    verified_version != plan.target_tag. failure_category is one of
-    strings (installer-missing / installer-failed /
-    verification-mismatch) or None on success.
-    """
+    """Summary of installer execution and post-run verification."""
 
     installer_exit_code: int | None
     verified_version: str | None
@@ -1871,12 +1855,7 @@ class _UpgradeOutcome:
 
 @dataclass(frozen=True)
 class _DetectionSignals:
-    """Test-only record describing which detection tier fired.
-
-    Production call sites discard this (default return of
-    _detect_install_method is a bare _InstallMethod); tests pass
-    include_signals=True to retrieve the pair and assert on the chosen tier.
-    """
+    """Test-only record of which detection tier fired."""
 
     sys_argv0: str
     matched_tier: int | None
@@ -1887,11 +1866,7 @@ class _DetectionSignals:
 
 
 def _scrubbed_env() -> dict[str, str]:
-    """Return a copy of os.environ with GitHub token env vars removed.
-
-    Used for both installer invocation and the post-upgrade
-    verification child process so neither inherits tokens it does not need.
-    """
+    """Return a copy of `os.environ` without GitHub token variables."""
 
     return {
         k: v for k, v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}
@@ -1915,11 +1890,7 @@ def _validate_tag(tag: str) -> str:
 
 
 def _expand_prefix(prefix: str) -> Path:
-    """Expand ~ and %LOCALAPPDATA% style tokens in a prefix string to a Path.
-
-    Safe to call on POSIX with Windows-style prefixes (the expansion is a
-    no-op and the resulting Path will simply not match anything on disk).
-    """
+    """Expand `~` or `%LOCALAPPDATA%`-style tokens in a path prefix."""
 
     expanded = os.path.expandvars(os.path.expanduser(prefix))
     return Path(expanded).resolve() if Path(expanded).is_absolute() else Path(expanded)
@@ -1973,12 +1944,7 @@ def _editable_direct_url_path() -> Path | None:
 
 
 def _editable_marker_seen() -> bool:
-    """Return True if specify-cli's installed files live under a git worktree.
-
-    Detects `pip install -e .` style editable installs by walking the dist's
-    file list for any path whose ancestor contains a `.git` directory.
-    Returns False when metadata is unreadable or no git ancestor is present.
-    """
+    """Return whether the installed distribution appears to come from a git checkout."""
     import importlib.metadata as _md
 
     editable_root = _editable_direct_url_path()
@@ -2003,15 +1969,12 @@ def _detect_install_method(
 ) -> "_InstallMethod | tuple[_InstallMethod, _DetectionSignals]":
     """Classify the current runtime into exactly one _InstallMethod.
 
-    Tiers:
-      1. sys.argv[0] path prefix match against _INSTALLER_PATH_PREFIXES.
-      2. Editable-install marker (.git ancestor in dist files).
-      3. PATH + installer registry reconciliation (uv tool list / pipx list).
-      Fallthrough -> UNSUPPORTED.
+    Detection order:
+      1. `sys.argv[0]` path prefix match against `_INSTALLER_PATH_PREFIXES`
+      2. editable-install marker
+      3. installer registry reconciliation (`uv tool list` / `pipx list`)
 
-    When include_signals=True returns (_InstallMethod, _DetectionSignals) so
-    tests can assert on which tier fired. Detection is deterministic — no
-    wall-clock, no randomness.
+    When `include_signals=True`, also return `_DetectionSignals`.
     """
     argv0_resolved = str(Path(argv0 or sys.argv[0]).resolve())
 
@@ -2122,12 +2085,7 @@ _GITHUB_SOURCE_URL = "git+https://github.com/github/spec-kit.git"
 def _assemble_installer_argv(
     method: _InstallMethod, target_tag: str
 ) -> list[str] | None:
-    """Build the installer subprocess argv for the given method and tag.
-
-    Returns None for non-upgradable methods (UVX_EPHEMERAL, SOURCE_CHECKOUT,
-    UNSUPPORTED) so the caller routes to _emit_guidance instead. argv is
-    always a list[str] for shell=False invocation.
-    """
+    """Build the installer argv for an upgradable install method."""
     source_spec = f"{_GITHUB_SOURCE_URL}@{target_tag}"
 
     if method == _InstallMethod.UV_TOOL:
@@ -2157,7 +2115,7 @@ def _assemble_installer_argv(
 
 
 def _method_label(method: _InstallMethod) -> str:
-    """Render a method enum as the human label used in notices (contracts §Output shapes)."""
+    """Render the user-facing label for an install method."""
     return {
         _InstallMethod.UV_TOOL: "uv tool",
         _InstallMethod.PIPX: "pipx",
@@ -2170,16 +2128,9 @@ def _method_label(method: _InstallMethod) -> str:
 def _build_upgrade_plan(
     target_tag_override: str | None,
 ) -> tuple[_UpgradePlan | None, str | None]:
-    """Build a _UpgradePlan or return (None, failure_reason).
+    """Return a resolved upgrade plan or `(None, failure_reason)`.
 
-    failure_reason is one of the resolver categories
-    when _fetch_latest_release_tag cannot produce a tag AND no override was
-    supplied. When target_tag_override is a valid pinned tag, the network
-    resolver is NOT called — this keeps `--dry-run --tag X` fast and network-free.
-
-    The orchestrator branches on the (plan, reason) tuple:
-      - (plan, None)  -> proceed to preview / apply path
-      - (None, reason) -> emit resolution-failure output + exit non-zero
+    A valid `target_tag_override` skips network resolution entirely.
     """
     if target_tag_override is not None:
         target_tag = target_tag_override
@@ -2227,9 +2178,8 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
     operations (dependency resolution, large wheel downloads) can legitimately
     take many minutes. Set the env var SPECIFY_UPGRADE_TIMEOUT_SECS to an
     integer/float to enforce a hard cap; on timeout we return a synthetic
-    CompletedProcess with returncode=124 so the orchestrator surfaces the
-    same installer-failed code path the user already understands. An
-    unparseable or non-positive value is silently ignored (no timeout).
+    CompletedProcess with returncode=124. An unparseable or non-positive
+    value is silently ignored (no timeout).
     """
     if plan.installer_argv is None:
         # Internal routing error: the orchestrator must route non-upgradable
@@ -2316,7 +2266,7 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
 
 
 def _source_checkout_path() -> Path | None:
-    """Best-effort: return the working-tree root for editable installs."""
+    """Return the working-tree root for an editable install when discoverable."""
     import importlib.metadata as _md
 
     editable_root = _editable_direct_url_path()
@@ -2385,13 +2335,7 @@ def _emit_guidance(method: _InstallMethod, target_tag: str) -> None:
 
 
 def _rollback_hint(plan: _UpgradePlan) -> str:
-    """Construct the rollback-suggestion line.
-
-    Never a destructive action — always a command the user can run by hand.
-    Uses the pre-upgrade version snapshot captured before the installer ran;
-    when that snapshot is 'unknown' the hint degrades to a releases-page
-    pointer rather than printing a malformed git ref.
-    """
+    """Build a manual rollback suggestion from the pre-upgrade version."""
     if plan.pre_upgrade_snapshot == "unknown":
         return (
             "Could not determine the previous version; "
@@ -2411,14 +2355,7 @@ def _emit_failure(
     installer_name: str | None = None,
     verified_version: str | None = None,
 ) -> None:
-    """Render the user-visible failure output for any documented category.
-
-    Resolver categories are forwarded as-is so the failure vocabulary stays
-    identical between `self check` and `self upgrade`. Execution categories
-    (installer-missing, installer-failed, verification-mismatch) format
-    their own multi-line block including a manual-retry argv and rollback
-    hint where applicable.
-    """
+    """Render user-facing output for resolver, installer, or verification failures."""
     if (
         category in _RESOLUTION_FAILURE_CATEGORIES
         or category.startswith("HTTP ")
