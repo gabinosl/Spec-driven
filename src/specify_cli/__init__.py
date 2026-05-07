@@ -1818,6 +1818,8 @@ _RESOLUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
     }
 )
 
+_INSTALLER_TIMEOUT_SENTINEL = 900124
+
 
 class _InstallMethod(str, Enum):
     """Install-method classification for `specify self upgrade`."""
@@ -2283,7 +2285,7 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
         # the manual-retry argv + rollback hint.
         return subprocess.CompletedProcess(
             args=plan.installer_argv,
-            returncode=124,  # POSIX-ish convention for "timeout"
+            returncode=_INSTALLER_TIMEOUT_SENTINEL,
             stdout=None,
             stderr=None,
         )
@@ -2472,7 +2474,7 @@ def _emit_failure(
                 "plan and installer_exit to be set"
             )
         argv_str = _render_argv(plan.installer_argv) if plan.installer_argv else ""
-        if installer_exit == 124:
+        if installer_exit == _INSTALLER_TIMEOUT_SENTINEL:
             timeout_value = os.environ.get("SPECIFY_UPGRADE_TIMEOUT_SECS", "(unknown)")
             console.print(
                 "Upgrade timed out while waiting for the installer subprocess.",
@@ -2712,7 +2714,11 @@ def self_upgrade(
             plan=plan,
             installer_exit=completed.returncode,
         )
-        raise typer.Exit(completed.returncode)
+        raise typer.Exit(
+            124
+            if completed.returncode == _INSTALLER_TIMEOUT_SENTINEL
+            else completed.returncode
+        )
 
     # Verify in a child process: this Python process is still running the
     # pre-upgrade module, so importlib.metadata would lie. A fresh `specify

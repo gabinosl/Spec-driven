@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from specify_cli import (
     _InstallMethod,
+    _INSTALLER_TIMEOUT_SENTINEL,
     _editable_marker_seen,
     _source_checkout_path,
     _detect_install_method,
@@ -953,12 +954,28 @@ class TestInstallerFailed:
             "specify_cli._get_installed_version", return_value="0.7.5"
         ):
             mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
-            mock_run.side_effect = [_completed_process(124)]
+            mock_run.side_effect = [_completed_process(_INSTALLER_TIMEOUT_SENTINEL)]
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 124
         out = strip_ansi(result.output)
         assert "Upgrade timed out while waiting for the installer subprocess." in out
         assert "SPECIFY_UPGRADE_TIMEOUT_SECS=12" in out
+
+    def test_real_installer_exit_124_is_not_treated_as_timeout(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [_completed_process(124)]
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 124
+        out = strip_ansi(result.output)
+        assert "Upgrade failed. Installer exit code: 124." in out
+        assert "Upgrade timed out while waiting for the installer subprocess." not in out
 
     def test_pipx_failure_prints_pipx_rollback_hint(self, pipx_argv0, clean_environ):
         with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
