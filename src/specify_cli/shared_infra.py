@@ -266,7 +266,15 @@ def install_shared_infra(
                 dst_path = dest_variant / rel_path
                 _ensure_safe_shared_destination(project_path, dst_path, parent_must_exist=False)
                 if dst_path.exists() and not force:
-                    skipped_files.append(dst_path.relative_to(project_path).as_posix())
+                    rel_skip = dst_path.relative_to(project_path).as_posix()
+                    skipped_files.append(rel_skip)
+                    # Record the existing-on-disk file in the manifest so a
+                    # fresh manifest run against an already-populated
+                    # ``.specify/`` tree does not silently drop it (#2107).
+                    # Skip if already tracked — preserving the original hash
+                    # keeps user-modification detection working downstream.
+                    if rel_skip not in manifest.files:
+                        manifest.record_existing(rel_skip)
                     continue
 
                 _ensure_safe_shared_directory(project_path, dst_path.parent)
@@ -284,7 +292,15 @@ def install_shared_infra(
             dst = dest_templates / src.name
             _ensure_safe_shared_destination(project_path, dst)
             if dst.exists() and not force:
-                skipped_files.append(dst.relative_to(project_path).as_posix())
+                rel_skip = dst.relative_to(project_path).as_posix()
+                skipped_files.append(rel_skip)
+                # Record the existing-on-disk template in the manifest so a
+                # fresh manifest run against an already-populated
+                # ``.specify/`` tree does not silently drop it (#2107).
+                # Skip if already tracked — preserving the original hash
+                # keeps user-modification detection working downstream.
+                if rel_skip not in manifest.files:
+                    manifest.record_existing(rel_skip)
                 continue
 
             content = src.read_text(encoding="utf-8")
