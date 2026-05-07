@@ -2418,7 +2418,6 @@ def _emit_failure(
     if (
         category in _RESOLUTION_FAILURE_CATEGORIES
         or category.startswith("HTTP ")
-        or category.startswith("http-")
     ):
         console.print(f"Upgrade aborted: {category}", soft_wrap=True)
         return
@@ -2536,6 +2535,7 @@ def self_check() -> None:
         console.print("\nManual fallback:")
         console.print("  uv tool install specify-cli --force \\")
         console.print(f"    --from git+https://github.com/github/spec-kit.git@{tag}")
+        console.print(f"  pipx install --force git+https://github.com/github/spec-kit.git@{tag}")
         return
 
     if _is_newer(latest_normalized, installed):
@@ -2545,6 +2545,7 @@ def self_check() -> None:
         console.print("\nManual fallback:")
         console.print("  uv tool install specify-cli --force \\")
         console.print(f"    --from git+https://github.com/github/spec-kit.git@{tag}")
+        console.print(f"  pipx install --force git+https://github.com/github/spec-kit.git@{tag}")
         return
 
     # Installed is parseable AND is >= latest → "up to date" (FR-006).
@@ -2646,7 +2647,10 @@ def self_upgrade(
     latest_normalized = _normalize_tag(plan.target_tag)
     if plan.current_version != "unknown":
         if tag is None and not _is_newer(latest_normalized, plan.current_version):
-            console.print(f"Already on latest release: {plan.target_tag}")
+            if plan.current_version == latest_normalized:
+                console.print(f"Already on latest release: {plan.target_tag}")
+            else:
+                console.print(f"Already on latest release or newer: {plan.current_version}")
             raise typer.Exit(0)
         if tag is not None and plan.current_version == latest_normalized:
             console.print(f"Already on requested release: {plan.target_tag}")

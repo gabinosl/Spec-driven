@@ -246,6 +246,21 @@ class TestAlreadyLatest_UvTool:
         assert "Already on latest release: v0.7.6" in strip_ansi(result.output)
         assert mock_run.call_count == 0
 
+    def test_dev_build_ahead_of_release_reports_newer_noop(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.subprocess.run"
+        ) as mock_run, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli._get_installed_version", return_value="0.7.7.dev0"):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 0
+        assert "Already on latest release or newer: 0.7.7.dev0" in strip_ansi(result.output)
+        assert mock_run.call_count == 0
+
     def test_pinned_older_tag_still_runs_installer(
         self, uv_tool_argv0, clean_environ
     ):
