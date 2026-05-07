@@ -1968,7 +1968,10 @@ def _editable_marker_seen() -> bool:
         return False
     files = dist.files or []
     for f in files:
-        abs_path = Path(dist.locate_file(f)).resolve()
+        try:
+            abs_path = Path(dist.locate_file(f)).resolve()
+        except Exception:
+            continue
         if _git_ancestor(abs_path) is not None:
             return True
     return False
@@ -2547,7 +2550,7 @@ def self_upgrade(
         False,
         "--dry-run",
         help="Print the preview (method, current, target, installer argv) and "
-        "exit 0 without launching any subprocess.",
+        "exit 0 without launching the installer subprocess.",
     ),
     tag: Optional[str] = typer.Option(
         None,
@@ -2574,7 +2577,7 @@ def self_upgrade(
       1  target-tag resolution failure or --tag regex validation failure
       2  verification mismatch (installer exited 0 but `specify --version`
          does not resolve to the target tag)
-      3  installer binary not found on PATH
+      3  installer binary not found on PATH, or resolved to a non-executable file
       124  installer subprocess timed out (only when SPECIFY_UPGRADE_TIMEOUT_SECS is set)
       other  installer exit code propagated verbatim
 

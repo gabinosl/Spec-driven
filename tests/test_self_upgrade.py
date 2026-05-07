@@ -401,6 +401,19 @@ class TestEditableInstallMetadata:
             assert _editable_marker_seen() is True
             assert _source_checkout_path() == project_root.resolve()
 
+    def test_editable_marker_ignores_locate_file_errors(self):
+        class FakeDist:
+            files = ["bad"]
+
+            def read_text(self, name):
+                return None
+
+            def locate_file(self, file):
+                raise OSError("boom")
+
+        with patch("importlib.metadata.distribution", return_value=FakeDist()):
+            assert _editable_marker_seen() is False
+
 
 class TestArgvAssembly_Pipx:
     """pipx installer argv shape — pipx 1.5+ uses positional PACKAGE_SPEC, never `--spec` or `upgrade`."""
