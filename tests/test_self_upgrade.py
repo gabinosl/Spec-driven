@@ -147,6 +147,19 @@ class TestDetection_UvTool:
         result = _detect_install_method(include_signals=False)
         assert isinstance(result, _InstallMethod)
 
+    def test_prefix_match_does_not_accept_sibling_directory(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        fake_dir = tmp_path / ".local" / "share" / "uv" / "tools" / "specify-cli2" / "bin"
+        fake_dir.mkdir(parents=True)
+        fake_specify = fake_dir / "specify"
+        fake_specify.write_text("#!/usr/bin/env python\n")
+        monkeypatch.setattr("sys.argv", [str(fake_specify)])
+        with patch("specify_cli.shutil.which", return_value=None), patch(
+            "specify_cli._editable_marker_seen", return_value=False
+        ):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UNSUPPORTED
+
 
 class TestArgvAssembly_UvTool:
     """uv-tool installer argv shape."""
@@ -158,10 +171,10 @@ class TestArgvAssembly_UvTool:
             "/usr/bin/uv",
             "tool",
             "install",
+            "specify-cli",
             "--force",
             "--from",
             "git+https://github.com/github/spec-kit.git@v0.7.6",
-            "specify-cli",
         ]
 
     def test_dev_suffix_tag_embedded_literally(self):
@@ -498,8 +511,8 @@ class TestUnsupported:
         out = strip_ansi(result.output)
         assert "Could not identify your install method automatically" in out
         assert (
-            "uv tool install --force --from "
-            "git+https://github.com/github/spec-kit.git@v0.7.6 specify-cli"
+            "uv tool install specify-cli --force --from "
+            "git+https://github.com/github/spec-kit.git@v0.7.6"
         ) in out
         assert (
             "pipx install --force git+https://github.com/github/spec-kit.git@v0.7.6"
@@ -567,6 +580,35 @@ class TestInstallerMissing:
         assert result.exit_code == 3
         assert "Installer pipx not found on PATH" in strip_ansi(result.output)
 
+    def test_absolute_installer_path_does_not_require_path_lookup(
+        self, uv_tool_argv0, clean_environ, tmp_path
+    ):
+        fake_uv = tmp_path / "uv"
+        fake_uv.write_text("#!/bin/sh\n")
+        fake_uv.chmod(0o755)
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", side_effect=lambda name: None
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ), patch(
+            "specify_cli._verify_upgrade", return_value="0.7.6"
+        ), patch(
+            "specify_cli._assemble_installer_argv",
+            return_value=[
+                str(fake_uv),
+                "tool",
+                "install",
+                "specify-cli",
+                "--force",
+                "--from",
+                "git+https://github.com/github/spec-kit.git@v0.7.6",
+            ],
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [_completed_process(0)]
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 0
+
 
 class TestInstallerFailed:
     """Installer non-zero exit → propagate code, print rollback hint."""
@@ -588,8 +630,8 @@ class TestInstallerFailed:
         assert "git+https://github.com/github/spec-kit.git@v0.7.6" in out
         assert (
             "To pin back to the previous version: "
-            "uv tool install --force --from "
-            "git+https://github.com/github/spec-kit.git@v0.7.5 specify-cli"
+            "uv tool install specify-cli --force --from "
+            "git+https://github.com/github/spec-kit.git@v0.7.5"
         ) in out
         # No verification attempted after a failed installer run.
         assert mock_run.call_count == 1
@@ -604,6 +646,22 @@ class TestInstallerFailed:
             mock_run.side_effect = [_completed_process(127)]
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 127
+
+    def test_pipx_failure_prints_pipx_rollback_hint(self, pipx_argv0, clean_environ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/pipx"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [_completed_process(2)]
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 2
+        out = strip_ansi(result.output)
+        assert (
+            "To pin back to the previous version: pipx install --force "
+            "git+https://github.com/github/spec-kit.git@v0.7.5"
+        ) in out
 
 
 class TestVerificationMismatch:
@@ -723,8 +781,7 @@ class TestTagValidation:
     @pytest.mark.parametrize("bad_tag", ["latest", "0.7.5", "main", "v7", ""])
     def test_invalid_tags_rejected(self, bad_tag, clean_environ):
         result = runner.invoke(app, ["self", "upgrade", "--tag", bad_tag])
-        # typer.BadParameter exits 1 or 2 depending on Typer version.
-        assert result.exit_code != 0
+        assert result.exit_code == 1
         combined = strip_ansi(result.output) + strip_ansi(result.stderr or "")
         assert "Invalid --tag" in combined or "expected vMAJOR.MINOR.PATCH" in combined
 

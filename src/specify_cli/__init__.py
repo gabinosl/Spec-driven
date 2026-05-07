@@ -1896,6 +1896,19 @@ def _expand_prefix(prefix: str) -> Path:
     return Path(expanded).resolve() if Path(expanded).is_absolute() else Path(expanded)
 
 
+def _path_is_within_prefix(path: Path, prefix: Path) -> bool:
+    """Return whether `path` is under `prefix` using path-aware matching."""
+    if not prefix.is_absolute():
+        return False
+    try:
+        common = os.path.commonpath(
+            [os.path.normcase(str(path)), os.path.normcase(str(prefix))]
+        )
+    except ValueError:
+        return False
+    return common == os.path.normcase(str(prefix))
+
+
 def _git_ancestor(path: Path) -> Path | None:
     """Return the closest ancestor that looks like a git worktree root."""
     for ancestor in [path, *path.parents]:
@@ -1976,13 +1989,14 @@ def _detect_install_method(
 
     When `include_signals=True`, also return `_DetectionSignals`.
     """
-    argv0_resolved = str(Path(argv0 or sys.argv[0]).resolve())
+    argv0_path = Path(argv0 or sys.argv[0]).resolve()
+    argv0_resolved = str(argv0_path)
 
     # --- Tier 1: path prefix match ---
     for method_str, prefixes in _INSTALLER_PATH_PREFIXES.items():
         for prefix in prefixes:
             expanded = _expand_prefix(prefix)
-            if argv0_resolved.startswith(str(expanded)):
+            if _path_is_within_prefix(argv0_path, expanded):
                 method = _InstallMethod(method_str)
                 if include_signals:
                     return method, _DetectionSignals(
@@ -2094,10 +2108,10 @@ def _assemble_installer_argv(
             uv_bin,
             "tool",
             "install",
+            "specify-cli",
             "--force",
             "--from",
             source_spec,
-            "specify-cli",
         ]
 
     if method == _InstallMethod.PIPX:
@@ -2196,8 +2210,13 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
     # saw printed. A lightweight pre-flight via `shutil.which` short-circuits
     # the obvious "binary disappeared" case before spawning, and the
     # try/except below catches the residual race window.
-    installer_name = Path(plan.installer_argv[0]).name
-    if shutil.which(installer_name) is None:
+    installer_cmd = Path(plan.installer_argv[0])
+    if installer_cmd.is_absolute():
+        if installer_cmd.exists() and (
+            not installer_cmd.is_file() or not os.access(installer_cmd, os.X_OK)
+        ):
+            return None
+    elif shutil.which(plan.installer_argv[0]) is None:
         return None  # signals installer-missing to caller
 
     timeout_raw = os.environ.get("SPECIFY_UPGRADE_TIMEOUT_SECS")
@@ -2318,8 +2337,8 @@ def _emit_guidance(method: _InstallMethod, target_tag: str) -> None:
             soft_wrap=True,
         )
         console.print(
-            f"  uv tool install --force --from "
-            f"git+https://github.com/github/spec-kit.git@{target_tag} specify-cli",
+            f"  uv tool install specify-cli --force --from "
+            f"git+https://github.com/github/spec-kit.git@{target_tag}",
             soft_wrap=True,
         )
         console.print(
@@ -2341,10 +2360,14 @@ def _rollback_hint(plan: _UpgradePlan) -> str:
             "Could not determine the previous version; "
             "reinstall manually from: https://github.com/github/spec-kit/releases"
         )
+    if plan.method == _InstallMethod.PIPX:
+        return (
+            f"To pin back to the previous version: pipx install --force "
+            f"git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot}"
+        )
     return (
-        f"To pin back to the previous version: uv tool install --force --from "
-        f"git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot} "
-        f"specify-cli"
+        f"To pin back to the previous version: uv tool install specify-cli --force "
+        f"--from git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot}"
     )
 
 
@@ -2480,7 +2503,6 @@ def self_upgrade(
         "--tag",
         help="Pin the target version (vX.Y.Z[suffix]). Without --tag, the "
         "latest stable release is resolved via GitHub Releases.",
-        callback=lambda v: _validate_tag(v) if v is not None else None,
     ),
 ) -> None:
     """Upgrade specify-cli to the latest release (or a pinned --tag).
@@ -2510,6 +2532,13 @@ def self_upgrade(
         long the installer subprocess may run. Unset (default) means no
         timeout — interrupt with Ctrl+C if the installer hangs.
     """
+    if tag is not None:
+        try:
+            tag = _validate_tag(tag)
+        except typer.BadParameter as exc:
+            console.print(str(exc), soft_wrap=True)
+            raise typer.Exit(1) from exc
+
     plan, failure_reason = _build_upgrade_plan(target_tag_override=tag)
 
     # Resolver could not produce a tag → surface the categorized failure
