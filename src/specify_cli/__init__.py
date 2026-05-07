@@ -1837,7 +1837,7 @@ class _UpgradePlan:
 
     method: _InstallMethod
     current_version: str
-    target_tag: str
+    target_tag: str | None
     installer_argv: list[str] | None
     preview_summary: str
     pre_upgrade_snapshot: str
@@ -2049,7 +2049,7 @@ def _detect_install_method(
                         resolved_method=method,
                     )
                 return method
-        except (subprocess.TimeoutExpired, OSError):
+        except (subprocess.TimeoutExpired, OSError, ValueError):
             pass
 
     pipx_bin = shutil.which("pipx")
@@ -2064,19 +2064,22 @@ def _detect_install_method(
                 env=_scrubbed_env(),
                 check=False,
             )
-            if result.returncode == 0 and "specify-cli" in (result.stdout or ""):
-                method = _InstallMethod.PIPX
-                if include_signals:
-                    return method, _DetectionSignals(
-                        sys_argv0=argv0_resolved,
-                        matched_tier=3,
-                        matched_prefix=None,
-                        editable_marker_seen=False,
-                        installer_registries_consulted=consulted,
-                        resolved_method=method,
-                    )
-                return method
-        except (subprocess.TimeoutExpired, OSError):
+            if result.returncode == 0:
+                payload = json.loads(result.stdout or "")
+                venvs = payload.get("venvs") if isinstance(payload, dict) else None
+                if isinstance(venvs, dict) and "specify-cli" in venvs:
+                    method = _InstallMethod.PIPX
+                    if include_signals:
+                        return method, _DetectionSignals(
+                            sys_argv0=argv0_resolved,
+                            matched_tier=3,
+                            matched_prefix=None,
+                            editable_marker_seen=False,
+                            installer_registries_consulted=consulted,
+                            resolved_method=method,
+                        )
+                    return method
+        except (subprocess.TimeoutExpired, OSError, ValueError):
             pass
 
     # Fallthrough
@@ -2096,11 +2099,16 @@ def _detect_install_method(
 _GITHUB_SOURCE_URL = "git+https://github.com/github/spec-kit.git"
 
 
+def _source_spec(target_tag: str | None) -> str:
+    """Build a git source spec, optionally pinned to a release tag."""
+    return f"{_GITHUB_SOURCE_URL}@{target_tag}" if target_tag else _GITHUB_SOURCE_URL
+
+
 def _assemble_installer_argv(
-    method: _InstallMethod, target_tag: str
+    method: _InstallMethod, target_tag: str | None
 ) -> list[str] | None:
     """Build the installer argv for an upgradable install method."""
-    source_spec = f"{_GITHUB_SOURCE_URL}@{target_tag}"
+    source_spec = _source_spec(target_tag)
 
     if method == _InstallMethod.UV_TOOL:
         uv_bin = shutil.which("uv") or "uv"  # resolve at invocation time too
@@ -2146,22 +2154,25 @@ def _build_upgrade_plan(
 
     A valid `target_tag_override` skips network resolution entirely.
     """
+    method = _detect_install_method()
+
     if target_tag_override is not None:
         target_tag = target_tag_override
-    else:
+    elif method in (_InstallMethod.UV_TOOL, _InstallMethod.PIPX):
         tag, failure_reason = _fetch_latest_release_tag()
         if tag is None:
             return None, failure_reason  # surfaces as exit 1 in the orchestrator
         target_tag = tag
+    else:
+        target_tag = None
 
-    method = _detect_install_method()
     current = _get_installed_version()
     argv = _assemble_installer_argv(method, target_tag)
 
     preview = (
         f"Detected install method: {_method_label(method)}\n"
         f"Current version: {current}\n"
-        f"Target version: {target_tag}\n"
+        f"Target version: {target_tag or '(not resolved for this install method)'}\n"
         f"Command that would be executed: "
         f"{shlex.join(argv) if argv is not None else '(none — non-upgradable path)'}"
     )
@@ -2280,6 +2291,8 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
+    if result.returncode != 0:
+        return None
     match = _VERIFY_VERSION_REGEX.search(result.stdout or "")
     return match.group(1) if match else None
 
@@ -2310,7 +2323,7 @@ def _source_checkout_path() -> Path | None:
     return None
 
 
-def _emit_guidance(method: _InstallMethod, target_tag: str) -> None:
+def _emit_guidance(method: _InstallMethod, target_tag: str | None) -> None:
     """Print path-specific guidance for non-upgradable install methods."""
     if method == _InstallMethod.UVX_EPHEMERAL:
         console.print(
@@ -2338,12 +2351,11 @@ def _emit_guidance(method: _InstallMethod, target_tag: str) -> None:
         )
         console.print(
             f"  uv tool install specify-cli --force --from "
-            f"git+https://github.com/github/spec-kit.git@{target_tag}",
+            f"{_source_spec(target_tag)}",
             soft_wrap=True,
         )
         console.print(
-            f"  pipx install --force "
-            f"git+https://github.com/github/spec-kit.git@{target_tag}",
+            f"  pipx install --force {_source_spec(target_tag)}",
             soft_wrap=True,
         )
         return

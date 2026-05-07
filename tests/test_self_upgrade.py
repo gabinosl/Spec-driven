@@ -14,19 +14,10 @@ from typer.testing import CliRunner
 
 from specify_cli import (
     _InstallMethod,
-    _UpgradePlan,
-    _UpgradeOutcome,
-    _DetectionSignals,
     _editable_marker_seen,
     _source_checkout_path,
     _detect_install_method,
     _assemble_installer_argv,
-    _build_upgrade_plan,
-    _run_installer,
-    _verify_upgrade,
-    _emit_guidance,
-    _emit_failure,
-    _scrubbed_env,
     _validate_tag,
     app,
 )
@@ -327,6 +318,31 @@ class TestDetection_Pipx:
         assert signals.matched_tier == 3
         assert "pipx list --json" in signals.installer_registries_consulted
 
+    def test_tier3_pipx_ignores_malformed_json_output(
+        self,
+        unsupported_argv0,
+    ):
+        def fake_which(name):
+            return "/usr/bin/pipx" if name == "pipx" else None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[0] == "/usr/bin/pipx" and argv[1] == "list":
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="not json but mentions specify-cli",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UNSUPPORTED
+
 
 class TestEditableInstallMetadata:
     def test_direct_url_editable_install_marks_source_checkout(self, tmp_path):
@@ -462,6 +478,19 @@ class TestUvxEphemeral:
         assert expected in strip_ansi(result.output)
         assert mock_run.call_count == 0
 
+    def test_offline_still_exits_zero_without_tag_resolution(
+        self,
+        uvx_ephemeral_argv0,
+        clean_environ,
+    ):
+        with patch(
+            "specify_cli.urllib.request.urlopen",
+            side_effect=AssertionError("non-upgradable uvx path must not hit network"),
+        ):
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 0
+        assert "uvx (ephemeral)" in strip_ansi(result.output)
+
 
 class TestSourceCheckout:
     """Editable install path emits git pull guidance."""
@@ -512,12 +541,32 @@ class TestUnsupported:
         assert "Could not identify your install method automatically" in out
         assert (
             "uv tool install specify-cli --force --from "
-            "git+https://github.com/github/spec-kit.git@v0.7.6"
+            "git+https://github.com/github/spec-kit.git"
         ) in out
-        assert (
-            "pipx install --force git+https://github.com/github/spec-kit.git@v0.7.6"
-        ) in out
+        assert "pipx install --force git+https://github.com/github/spec-kit.git" in out
         assert mock_run.call_count == 0
+
+    def test_unsupported_offline_degrades_to_unpinned_manual_commands(
+        self,
+        unsupported_argv0,
+        clean_environ,
+    ):
+        with patch("specify_cli._editable_marker_seen", return_value=False), patch(
+            "specify_cli.shutil.which", return_value=None
+        ), patch(
+            "specify_cli.urllib.request.urlopen",
+            side_effect=AssertionError("unsupported guidance should not require network"),
+        ):
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 0
+        out = strip_ansi(result.output)
+        assert "Could not identify your install method automatically" in out
+        assert (
+            "uv tool install specify-cli --force --from "
+            "git+https://github.com/github/spec-kit.git"
+        ) in out
+        assert "pipx install --force git+https://github.com/github/spec-kit.git" in out
 
 
 class TestDryRun_NonUpgradablePaths:
@@ -689,6 +738,28 @@ class TestVerificationMismatch:
         assert "Verification failed" in out
         assert "resolves to 0.7.5 (expected v0.7.6)" in out
         assert "The new version may take effect on your next invocation." in out
+
+    def test_verify_nonzero_exit_is_not_treated_as_success(
+        self,
+        uv_tool_argv0,
+        clean_environ,
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(1, stdout="specify 0.7.6\n"),
+            ]
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 2
+        out = strip_ansi(result.output)
+        assert "Verification failed" in out
+        assert "(unknown) (expected v0.7.6)" in out
 
 
 class TestResolutionFailures:
