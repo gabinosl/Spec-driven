@@ -2189,9 +2189,11 @@ def _build_upgrade_plan(
 def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
     """Invoke the installer subprocess.
 
-    Returns None if the installer binary is not found on PATH (caller routes
-    to installer-missing output with exit 3). Returns a CompletedProcess for
-    every other case including non-zero exit — caller inspects returncode.
+    Returns None if the installer binary is not found on PATH. Returns a
+    synthetic CompletedProcess with returncode=126 when an absolute installer
+    path exists but is not executable or not a regular file. Returns a
+    CompletedProcess for every other case including non-zero exit — caller
+    inspects returncode.
 
     stdout/stderr are inherited (not captured) so the user sees installer
     progress in real time. The child environment has GH_TOKEN /
@@ -2224,7 +2226,12 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
         if installer_cmd.exists() and (
             not installer_cmd.is_file() or not os.access(installer_cmd, os.X_OK)
         ):
-            return None
+            return subprocess.CompletedProcess(
+                args=plan.installer_argv,
+                returncode=126,
+                stdout=None,
+                stderr=None,
+            )
     elif shutil.which(plan.installer_argv[0]) is None:
         return None  # signals installer-missing to caller
 
@@ -2411,6 +2418,14 @@ def _emit_failure(
         name = installer_name or "(unknown)"
         console.print(
             f"Installer {name} not found on PATH; reinstall it and retry.",
+            soft_wrap=True,
+        )
+        return
+
+    if category == "installer-invalid":
+        name = installer_name or "(unknown)"
+        console.print(
+            f"Installer {name} is not an executable file; fix the path or reinstall it and retry.",
             soft_wrap=True,
         )
         return
@@ -2616,11 +2631,13 @@ def self_upgrade(
 
     # No-op success when the user is already on the latest tag.
     latest_normalized = _normalize_tag(plan.target_tag)
-    if plan.current_version != "unknown" and not _is_newer(
-        latest_normalized, plan.current_version
-    ):
-        console.print(f"Already on latest release: {plan.target_tag}")
-        raise typer.Exit(0)
+    if plan.current_version != "unknown":
+        if tag is None and not _is_newer(latest_normalized, plan.current_version):
+            console.print(f"Already on latest release: {plan.target_tag}")
+            raise typer.Exit(0)
+        if tag is not None and plan.current_version == latest_normalized:
+            console.print(f"Already on requested release: {plan.target_tag}")
+            raise typer.Exit(0)
 
     # One-line pre-execution notice so the user sees exactly what will run
     # before the installer's own output starts streaming.
@@ -2640,6 +2657,13 @@ def self_upgrade(
             Path(plan.installer_argv[0]).name if plan.installer_argv else None
         )
         _emit_failure("installer-missing", plan=plan, installer_name=installer_name)
+        raise typer.Exit(3)
+
+    if completed.returncode == 126:
+        installer_name = (
+            Path(plan.installer_argv[0]).name if plan.installer_argv else None
+        )
+        _emit_failure("installer-invalid", plan=plan, installer_name=installer_name)
         raise typer.Exit(3)
 
     if completed.returncode != 0:

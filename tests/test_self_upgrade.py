@@ -247,6 +247,26 @@ class TestAlreadyLatest_UvTool:
         assert "Already on latest release: v0.7.6" in strip_ansi(result.output)
         assert mock_run.call_count == 0
 
+    def test_pinned_older_tag_still_runs_installer(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.shutil.which", return_value="/usr/bin/uv"), patch(
+            "specify_cli.subprocess.run"
+        ) as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.6"
+        ):
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(0, stdout="specify 0.7.5\n"),
+            ]
+            result = runner.invoke(app, ["self", "upgrade", "--tag", "v0.7.5"])
+
+        assert result.exit_code == 0
+        out = strip_ansi(result.output)
+        assert "Already on latest release" not in out
+        assert "Upgrading specify-cli 0.7.6 → v0.7.5 via uv tool:" in out
+        assert mock_run.call_count == 2
+
 
 class TestDryRun_UvTool:
     """--dry-run preview path + --dry-run combined with --tag."""
@@ -668,6 +688,34 @@ class TestInstallerMissing:
             mock_run.side_effect = [_completed_process(0)]
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 0
+
+    def test_absolute_installer_path_not_executable_gets_specific_message(
+        self, uv_tool_argv0, clean_environ, tmp_path
+    ):
+        fake_uv = tmp_path / "uv"
+        fake_uv.write_text("#!/bin/sh\n")
+        fake_uv.chmod(0o644)
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", side_effect=lambda name: None
+        ), patch("specify_cli._get_installed_version", return_value="0.7.5"), patch(
+            "specify_cli._assemble_installer_argv",
+            return_value=[
+                str(fake_uv),
+                "tool",
+                "install",
+                "specify-cli",
+                "--force",
+                "--from",
+                "git+https://github.com/github/spec-kit.git@v0.7.6",
+            ],
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 3
+        assert (
+            "Installer uv is not an executable file; fix the path or reinstall it and retry."
+            in strip_ansi(result.output)
+        )
 
 
 class TestInstallerFailed:
