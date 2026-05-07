@@ -846,7 +846,7 @@ class TestInstallerMissing:
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 3
         assert (
-            "Installer uv is not an executable file; fix the path or reinstall it and retry."
+            f"Installer path {fake_uv} is not an executable file; fix the path or reinstall it and retry."
             in strip_ansi(result.output)
         )
 

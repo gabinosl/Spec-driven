@@ -2462,11 +2462,17 @@ def _emit_failure(
         return
 
     if category == "installer-invalid":
-        name = installer_name or "(unknown)"
-        console.print(
-            f"Installer {name} is not an executable file; fix the path or reinstall it and retry.",
-            soft_wrap=True,
-        )
+        if installer_name and os.path.isabs(installer_name):
+            console.print(
+                f"Installer path {installer_name} is not an executable file; fix the path or reinstall it and retry.",
+                soft_wrap=True,
+            )
+        else:
+            name = installer_name or "(unknown)"
+            console.print(
+                f"Installer {name} is not an executable file; fix the path or reinstall it and retry.",
+                soft_wrap=True,
+            )
         return
 
     if category == "installer-failed":
@@ -2706,9 +2712,7 @@ def self_upgrade(
         raise typer.Exit(3)
 
     if completed.returncode == 126:
-        installer_name = (
-            Path(plan.installer_argv[0]).name if plan.installer_argv else None
-        )
+        installer_name = plan.installer_argv[0] if plan.installer_argv else None
         _emit_failure("installer-invalid", plan=plan, installer_name=installer_name)
         raise typer.Exit(3)
 
