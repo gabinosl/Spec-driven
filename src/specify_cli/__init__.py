@@ -1857,7 +1857,9 @@ def _scrubbed_env() -> dict[str, str]:
     """Return a copy of `os.environ` without GitHub token variables."""
 
     return {
-        k: v for k, v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
     }
 
 

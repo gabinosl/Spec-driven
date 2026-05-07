@@ -72,6 +72,7 @@ def uv_tool_argv0(monkeypatch, tmp_path):
     fake_dir.mkdir(parents=True)
     fake_specify = fake_dir / "specify"
     fake_specify.write_text("#!/usr/bin/env python\n")
+    fake_specify.chmod(0o755)
     monkeypatch.setattr("sys.argv", [str(fake_specify)])
     return fake_specify
 
@@ -84,6 +85,7 @@ def pipx_argv0(monkeypatch, tmp_path):
     fake_dir.mkdir(parents=True)
     fake_specify = fake_dir / "specify"
     fake_specify.write_text("#!/usr/bin/env python\n")
+    fake_specify.chmod(0o755)
     monkeypatch.setattr("sys.argv", [str(fake_specify)])
     return fake_specify
 
@@ -96,6 +98,7 @@ def uvx_ephemeral_argv0(monkeypatch, tmp_path):
     fake_dir.mkdir(parents=True)
     fake_specify = fake_dir / "specify"
     fake_specify.write_text("#!/usr/bin/env python\n")
+    fake_specify.chmod(0o755)
     monkeypatch.setattr("sys.argv", [str(fake_specify)])
     return fake_specify
 
@@ -108,6 +111,7 @@ def unsupported_argv0(monkeypatch, tmp_path):
     fake_dir.mkdir(parents=True)
     fake_specify = fake_dir / "specify"
     fake_specify.write_text("#!/usr/bin/env python\n")
+    fake_specify.chmod(0o755)
     monkeypatch.setattr("sys.argv", [str(fake_specify)])
     return fake_specify
 
@@ -1257,6 +1261,35 @@ class TestTokenScrubbing:
             env_kwarg = call.kwargs.get("env") or {}
             assert "GH_TOKEN" not in env_kwarg, f"env leaked GH_TOKEN: {env_kwarg!r}"
             assert "GITHUB_TOKEN" not in env_kwarg
+            for v in env_kwarg.values():
+                assert SENTINEL_GH_TOKEN not in v
+                assert SENTINEL_GITHUB_TOKEN not in v
+
+    def test_env_scrubbing_is_case_insensitive(
+        self,
+        uv_tool_argv0,
+        monkeypatch,
+    ):
+        monkeypatch.setenv("gh_token", SENTINEL_GH_TOKEN)
+        monkeypatch.setenv("GitHub_Token", SENTINEL_GITHUB_TOKEN)
+
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(0, stdout="specify 0.7.6\n"),
+            ]
+            runner.invoke(app, ["self", "upgrade"])
+
+        assert mock_run.call_count >= 1
+        for call in mock_run.call_args_list:
+            env_kwarg = call.kwargs.get("env") or {}
+            assert "gh_token" not in env_kwarg
+            assert "GitHub_Token" not in env_kwarg
             for v in env_kwarg.values():
                 assert SENTINEL_GH_TOKEN not in v
                 assert SENTINEL_GITHUB_TOKEN not in v
