@@ -1812,14 +1812,6 @@ _RESOLUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
     }
 )
 
-_EXECUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
-    {
-        "installer-missing",
-        "installer-failed",
-        "verification-mismatch",
-    }
-)
-
 
 class _InstallMethod(str, Enum):
     """Install-method classification for `specify self upgrade`."""
@@ -1841,16 +1833,6 @@ class _UpgradePlan:
     installer_argv: list[str] | None
     preview_summary: str
     pre_upgrade_snapshot: str
-
-
-@dataclass(frozen=True)
-class _UpgradeOutcome:
-    """Summary of installer execution and post-run verification."""
-
-    installer_exit_code: int | None
-    verified_version: str | None
-    reconciliation_needed: bool
-    failure_category: str | None
 
 
 @dataclass(frozen=True)
@@ -2276,7 +2258,12 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
     cannot hot-swap the running module after the installer has replaced it —
     only a fresh process picks up the new binary.
     """
-    specify_bin = shutil.which("specify")
+    argv0 = Path(sys.argv[0]).resolve()
+    specify_bin = (
+        str(argv0)
+        if argv0.exists() and argv0.is_file() and os.access(argv0, os.X_OK)
+        else shutil.which("specify")
+    )
     if specify_bin is None:
         return None
     try:

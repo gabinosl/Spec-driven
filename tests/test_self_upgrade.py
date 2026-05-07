@@ -761,6 +761,40 @@ class TestVerificationMismatch:
         assert "Verification failed" in out
         assert "(unknown) (expected v0.7.6)" in out
 
+    def test_verify_uses_current_entrypoint_when_not_on_path(
+        self,
+        uv_tool_argv0,
+        clean_environ,
+    ):
+        from specify_cli import _UpgradePlan, _verify_upgrade
+
+        def fake_which(name):
+            if name == "specify":
+                return None
+            return None
+
+        plan = _UpgradePlan(
+            method=_InstallMethod.UV_TOOL,
+            current_version="0.7.5",
+            target_tag="v0.7.6",
+            installer_argv=["/usr/bin/uv", "tool", "install", "specify-cli"],
+            preview_summary="",
+            pre_upgrade_snapshot="0.7.5",
+        )
+
+        with patch(
+            "specify_cli.shutil.which", side_effect=fake_which
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli.sys.argv", [str(uv_tool_argv0)]
+        ), patch(
+            "specify_cli.os.access", return_value=True
+        ):
+            mock_run.return_value = _completed_process(0, stdout="specify 0.7.6\n")
+            verified = _verify_upgrade(plan)
+
+        assert verified == "0.7.6"
+        assert mock_run.call_args.args[0][0] == str(uv_tool_argv0)
+
 
 class TestResolutionFailures:
     """Pre-installer resolution failure → exit 1, reusing the resolver category strings."""
