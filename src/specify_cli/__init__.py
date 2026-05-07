@@ -2477,7 +2477,7 @@ def _emit_failure(
 # ===== Self Commands =====
 self_app = typer.Typer(
     name="self",
-    help="Manage the specify CLI itself (read-only check and reserved upgrade command).",
+    help="Manage the specify CLI itself: check for newer releases (read-only) and upgrade in place.",
     add_completion=False,
 )
 app.add_typer(self_app, name="self")
@@ -2487,10 +2487,9 @@ def self_check() -> None:
     """Check whether a newer specify-cli release is available. Read-only.
 
     This command only checks for updates; it does not modify your installation.
-    The reserved (and currently non-destructive) `specify self upgrade` command
-    is the name that a future release will use for actual self-upgrade — its
-    behavior is not implemented in this release and is intentionally out of
-    scope here. See `specify self upgrade --help` for its current status.
+    Use `specify self upgrade` to actually perform the upgrade once you've seen
+    the result here, or `specify self upgrade --dry-run` to preview the
+    installer command without running it.
     """
 
     installed = _get_installed_version()
