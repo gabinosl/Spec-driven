@@ -18,7 +18,6 @@ from specify_cli import (
     _source_checkout_path,
     _detect_install_method,
     _assemble_installer_argv,
-    _validate_tag,
     app,
 )
 

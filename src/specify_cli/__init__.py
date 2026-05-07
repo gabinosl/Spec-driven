@@ -1743,6 +1743,12 @@ def _normalize_tag(tag: str) -> str:
     """
     return tag[1:] if tag.startswith("v") else tag
 
+
+def _render_argv(argv: list[str]) -> str:
+    """Render argv for copy/paste on the current platform."""
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
 def _is_newer(latest: str, current: str) -> bool:
     """Return True iff `latest` is strictly greater than `current` under PEP 440.
 
@@ -2175,7 +2181,7 @@ def _build_upgrade_plan(
         f"Current version: {current}\n"
         f"Target version: {target_tag or '(not resolved for this install method)'}\n"
         f"Command that would be executed: "
-        f"{shlex.join(argv) if argv is not None else '(none — non-upgradable path)'}"
+        f"{_render_argv(argv) if argv is not None else '(none — non-upgradable path)'}"
     )
 
     plan = _UpgradePlan(
@@ -2439,7 +2445,7 @@ def _emit_failure(
                 "internal routing error: installer-failed requires both "
                 "plan and installer_exit to be set"
             )
-        argv_str = shlex.join(plan.installer_argv) if plan.installer_argv else ""
+        argv_str = _render_argv(plan.installer_argv) if plan.installer_argv else ""
         if installer_exit == 124:
             timeout_value = os.environ.get("SPECIFY_UPGRADE_TIMEOUT_SECS", "(unknown)")
             console.print(
@@ -2525,7 +2531,9 @@ def self_check() -> None:
         # when the local distribution metadata is unavailable.
         console.print("Current version could not be determined.")
         console.print(f"Latest release: {latest_normalized}")
-        console.print("\nTo reinstall:")
+        console.print("\nTo upgrade:")
+        console.print("  specify self upgrade")
+        console.print("\nManual fallback:")
         console.print("  uv tool install specify-cli --force \\")
         console.print(f"    --from git+https://github.com/github/spec-kit.git@{tag}")
         return
@@ -2533,6 +2541,8 @@ def self_check() -> None:
     if _is_newer(latest_normalized, installed):
         console.print(f"[green]Update available:[/green] {installed} → {latest_normalized}")
         console.print("\nTo upgrade:")
+        console.print("  specify self upgrade")
+        console.print("\nManual fallback:")
         console.print("  uv tool install specify-cli --force \\")
         console.print(f"    --from git+https://github.com/github/spec-kit.git@{tag}")
         return
@@ -2644,7 +2654,7 @@ def self_upgrade(
 
     # One-line pre-execution notice so the user sees exactly what will run
     # before the installer's own output starts streaming.
-    argv_str = shlex.join(plan.installer_argv) if plan.installer_argv else ""
+    argv_str = _render_argv(plan.installer_argv) if plan.installer_argv else ""
     console.print(
         f"Upgrading specify-cli {plan.current_version} → {plan.target_tag} "
         f"via {_method_label(plan.method)}: {argv_str}",
