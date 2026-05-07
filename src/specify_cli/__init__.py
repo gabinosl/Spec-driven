@@ -2217,10 +2217,10 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
     """Invoke the installer subprocess.
 
     Returns None if the installer binary is not found on PATH. Returns a
-    synthetic CompletedProcess with returncode=126 when an absolute installer
-    path exists but is not executable or not a regular file. Returns a
-    CompletedProcess for every other case including non-zero exit — caller
-    inspects returncode.
+    synthetic CompletedProcess with returncode=`_INSTALLER_INVALID_SENTINEL`
+    when an absolute installer path exists but is not executable or not a
+    regular file. Returns a CompletedProcess for every other case including
+    non-zero exit — caller inspects returncode.
 
     stdout/stderr are inherited (not captured) so the user sees installer
     progress in real time. The child environment has GH_TOKEN /
@@ -2230,8 +2230,9 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
     operations (dependency resolution, large wheel downloads) can legitimately
     take many minutes. Set the env var SPECIFY_UPGRADE_TIMEOUT_SECS to an
     integer/float to enforce a hard cap; on timeout we return a synthetic
-    CompletedProcess with returncode=124. An unparseable or non-positive
-    value is silently ignored (no timeout).
+    CompletedProcess with returncode=`_INSTALLER_TIMEOUT_SENTINEL`, which the
+    orchestrator maps to user-facing exit code `124`. An unparseable or
+    non-positive value is silently ignored (no timeout).
     """
     if plan.installer_argv is None:
         # Internal routing error: the orchestrator must route non-upgradable
@@ -2619,7 +2620,8 @@ def self_upgrade(
       2  verification mismatch (installer exited 0 but `specify --version`
          does not resolve to the target tag)
       3  installer binary not found on PATH, or resolved to a non-executable file
-      124  installer subprocess timed out (only when SPECIFY_UPGRADE_TIMEOUT_SECS is set)
+      124  internal installer timeout when SPECIFY_UPGRADE_TIMEOUT_SECS is set,
+         or a real installer exit code 124 propagated verbatim
       other  installer exit code propagated verbatim
 
     Environment variables:

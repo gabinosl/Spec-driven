@@ -5,6 +5,7 @@ suite stays isolated from the real environment.
 """
 
 import json
+import specify_cli
 import subprocess
 import urllib.error
 from unittest.mock import MagicMock, patch
@@ -59,6 +60,19 @@ def clean_environ(monkeypatch):
     """Strip any real GH_TOKEN / GITHUB_TOKEN from the test environment."""
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def route_open_url_through_urlopen(monkeypatch):
+    """Keep release-tag tests hermetic even when ~/.specify/auth.json exists."""
+
+    def _open_url(url, timeout=10, extra_headers=None):
+        req = specify_cli.urllib.request.Request(url)
+        for key, value in (extra_headers or {}).items():
+            req.add_header(key, value)
+        return specify_cli.urllib.request.urlopen(req, timeout=timeout)
+
+    monkeypatch.setattr("specify_cli.authentication.http.open_url", _open_url)
 
 
 @pytest.fixture
