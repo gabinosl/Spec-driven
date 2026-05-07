@@ -521,18 +521,43 @@ class TestEditableInstallMetadata:
             assert _editable_marker_seen() is True
             assert _source_checkout_path() == project_root.resolve()
 
-    def test_editable_marker_ignores_locate_file_errors(self):
+    def test_editable_marker_false_without_explicit_editable_metadata(self, tmp_path):
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        (repo_root / ".git").mkdir()
+        venv_file = repo_root / ".venv" / "lib" / "python3.13" / "site-packages" / "specify_cli.py"
+        venv_file.parent.mkdir(parents=True)
+        venv_file.write_text("# installed module\n")
+
         class FakeDist:
-            files = ["bad"]
+            files = ["specify_cli.py"]
 
             def read_text(self, name):
                 return None
 
             def locate_file(self, file):
-                raise OSError("boom")
+                return venv_file
 
         with patch("importlib.metadata.distribution", return_value=FakeDist()):
             assert _editable_marker_seen() is False
+
+
+class TestTagValidation:
+    def test_tag_whitespace_is_trimmed_before_validation(self, uv_tool_argv0, clean_environ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v9.9.9"})
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(0, stdout="specify 0.8.0\n"),
+            ]
+            result = runner.invoke(app, ["self", "upgrade", "--tag", " v0.8.0 "])
+
+        assert result.exit_code == 0
+        assert "v0.8.0" in strip_ansi(result.output)
 
 
 class TestArgvAssembly_Pipx:
@@ -1088,7 +1113,7 @@ class TestResolutionFailures:
             result = runner.invoke(app, ["self", "upgrade"])
         assert result.exit_code == 1
         assert (
-            "Upgrade aborted: rate limited (try setting GH_TOKEN or GITHUB_TOKEN)"
+            "Upgrade aborted: rate limited (configure ~/.specify/auth.json with a GitHub token)"
             in strip_ansi(result.output)
         )
 

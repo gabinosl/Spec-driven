@@ -1814,7 +1814,7 @@ _INSTALLER_PATH_PREFIXES: dict[str, list[str]] = {
 _RESOLUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
     {
         "offline or timeout",
-        "rate limited (try setting GH_TOKEN or GITHUB_TOKEN)",
+        "rate limited (configure ~/.specify/auth.json with a GitHub token)",
     }
 )
 
@@ -1871,6 +1871,9 @@ def _validate_tag(tag: str) -> str:
     +build.42). Rejects everything else (including bare 'latest', hash refs,
     branch names, or a numeric version without the 'v' prefix).
     """
+    tag = tag.strip()
+    if not tag:
+        raise typer.BadParameter("Invalid --tag: expected vMAJOR.MINOR.PATCH[suffix]")
     if not _TAG_REGEX.match(tag):
         raise typer.BadParameter("Invalid --tag: expected vMAJOR.MINOR.PATCH[suffix]")
 
@@ -1983,25 +1986,10 @@ def _editable_direct_url_path() -> Path | None:
 
 
 def _editable_marker_seen() -> bool:
-    """Return whether the installed distribution appears to come from a git checkout."""
-    import importlib.metadata as _md
-
+    """Return whether the installed distribution is explicitly marked editable."""
     editable_root = _editable_direct_url_path()
     if editable_root is not None and _git_ancestor(editable_root) is not None:
         return True
-
-    try:
-        dist = _md.distribution("specify-cli")
-    except _md.PackageNotFoundError:
-        return False
-    files = dist.files or []
-    for f in files:
-        try:
-            abs_path = Path(dist.locate_file(f)).resolve()
-        except Exception:
-            continue
-        if _git_ancestor(abs_path) is not None:
-            return True
     return False
 
 
