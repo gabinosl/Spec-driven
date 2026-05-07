@@ -823,6 +823,39 @@ class TestVerificationMismatch:
         assert verified == "0.7.6"
         assert mock_run.call_args.args[0][0] == str(uv_tool_argv0)
 
+    def test_verify_ignores_python_entrypoint_and_falls_back_to_specify(
+        self,
+        clean_environ,
+        tmp_path,
+    ):
+        from specify_cli import _UpgradePlan, _verify_upgrade
+
+        fake_python = tmp_path / "python3"
+        fake_python.write_text("#!/bin/sh\n")
+        fake_python.chmod(0o755)
+
+        plan = _UpgradePlan(
+            method=_InstallMethod.UV_TOOL,
+            current_version="0.7.5",
+            target_tag="v0.7.6",
+            installer_argv=["/usr/bin/uv", "tool", "install", "specify-cli"],
+            preview_summary="",
+            pre_upgrade_snapshot="0.7.5",
+        )
+
+        with patch(
+            "specify_cli.shutil.which", side_effect=lambda name: "/usr/local/bin/specify" if name == "specify" else None
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli.sys.argv", [str(fake_python)]
+        ), patch(
+            "specify_cli.os.access", return_value=True
+        ):
+            mock_run.return_value = _completed_process(0, stdout="specify 0.7.6\n")
+            verified = _verify_upgrade(plan)
+
+        assert verified == "0.7.6"
+        assert mock_run.call_args.args[0][0] == "/usr/local/bin/specify"
+
 
 class TestResolutionFailures:
     """Pre-installer resolution failure → exit 1, reusing the resolver category strings."""

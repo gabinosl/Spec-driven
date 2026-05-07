@@ -1902,6 +1902,11 @@ def _resolved_argv0_path(argv0: str | None = None) -> Path:
     return candidate.resolve()
 
 
+def _looks_like_specify_entrypoint(path: Path) -> bool:
+    """Return whether a path looks like the `specify` CLI entrypoint."""
+    return path.name.lower() in {"specify", "specify.exe"}
+
+
 def _git_ancestor(path: Path) -> Path | None:
     """Return the closest ancestor that looks like a git worktree root."""
     for ancestor in [path, *path.parents]:
@@ -2272,7 +2277,12 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
     argv0 = _resolved_argv0_path()
     specify_bin = (
         str(argv0)
-        if argv0.exists() and argv0.is_file() and os.access(argv0, os.X_OK)
+        if (
+            argv0.exists()
+            and argv0.is_file()
+            and os.access(argv0, os.X_OK)
+            and _looks_like_specify_entrypoint(argv0)
+        )
         else shutil.which("specify")
     )
     if specify_bin is None:
