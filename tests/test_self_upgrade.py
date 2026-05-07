@@ -542,7 +542,7 @@ class TestEditableInstallMetadata:
             assert _editable_marker_seen() is False
 
 
-class TestTagValidation:
+class TestTagValidationWhitespace:
     def test_tag_whitespace_is_trimmed_before_validation(self, uv_tool_argv0, clean_environ):
         with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli.shutil.which", return_value="/usr/bin/uv"
