@@ -163,8 +163,10 @@ class TestDetection_UvTool:
 
     def test_tier3_uv_tool_when_registry_lists_exact_name(
         self,
-        unsupported_argv0,
+        monkeypatch,
     ):
+        monkeypatch.setattr("sys.argv", ["specify"])
+
         def fake_which(name):
             return "/usr/bin/uv" if name == "uv" else None
 
@@ -201,6 +203,31 @@ class TestDetection_UvTool:
                     args=argv,
                     returncode=0,
                     stdout="my-specify-cli-helper v0.1.0\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UNSUPPORTED
+
+    def test_tier3_uv_tool_does_not_override_absolute_unsupported_entrypoint(
+        self,
+        unsupported_argv0,
+    ):
+        def fake_which(name):
+            return "/usr/bin/uv" if name == "uv" else None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[:3] == ["/usr/bin/uv", "tool", "list"]:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="specify-cli v0.7.6\n",
                     stderr="",
                 )
             return subprocess.CompletedProcess(
@@ -390,8 +417,10 @@ class TestDetection_Pipx:
 
     def test_tier3_pipx_when_no_prefix_match_but_registry_lists_it(
         self,
-        unsupported_argv0,
+        monkeypatch,
     ):
+        monkeypatch.setattr("sys.argv", ["specify"])
+
         def fake_which(name):
             return "/usr/bin/pipx" if name == "pipx" else None
 
@@ -414,6 +443,31 @@ class TestDetection_Pipx:
         assert method == _InstallMethod.PIPX
         assert signals.matched_tier == 3
         assert "pipx list --json" in signals.installer_registries_consulted
+
+    def test_tier3_pipx_does_not_override_absolute_unsupported_entrypoint(
+        self,
+        unsupported_argv0,
+    ):
+        def fake_which(name):
+            return "/usr/bin/pipx" if name == "pipx" else None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[0] == "/usr/bin/pipx" and argv[1] == "list":
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout='{"venvs":{"specify-cli":{}}}',
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method = _detect_install_method()
+        assert method == _InstallMethod.UNSUPPORTED
 
     def test_tier3_pipx_ignores_malformed_json_output(
         self,
@@ -793,6 +847,32 @@ class TestInstallerMissing:
         assert result.exit_code == 3
         assert (
             "Installer uv is not an executable file; fix the path or reinstall it and retry."
+            in strip_ansi(result.output)
+        )
+
+    def test_absolute_installer_path_missing_gets_path_specific_message(
+        self, uv_tool_argv0, clean_environ, tmp_path
+    ):
+        fake_uv = tmp_path / "uv"
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", side_effect=lambda name: None
+        ), patch("specify_cli._get_installed_version", return_value="0.7.5"), patch(
+            "specify_cli._assemble_installer_argv",
+            return_value=[
+                str(fake_uv),
+                "tool",
+                "install",
+                "specify-cli",
+                "--force",
+                "--from",
+                "git+https://github.com/github/spec-kit.git@v0.7.6",
+            ],
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 3
+        assert (
+            f"Installer path {fake_uv} no longer exists; reinstall it and retry."
             in strip_ansi(result.output)
         )
 

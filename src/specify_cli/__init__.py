@@ -1913,6 +1913,16 @@ def _looks_like_specify_entrypoint(path: Path) -> bool:
     return path.name.lower() in {"specify", "specify.exe"}
 
 
+def _tier3_registry_lookup_allowed(argv0: str | None, argv0_path: Path) -> bool:
+    """Return whether tier-3 registry reconciliation is safe for this entrypoint."""
+    raw = argv0 or sys.argv[0]
+    candidate = Path(raw)
+    return (
+        (not candidate.is_absolute() and len(candidate.parts) == 1)
+        or not argv0_path.exists()
+    )
+
+
 def _uv_tool_list_contains_specify_cli(stdout: str) -> bool:
     """Return whether `uv tool list` output includes an exact `specify-cli` entry."""
     for raw_line in stdout.splitlines():
@@ -2044,52 +2054,23 @@ def _detect_install_method(
 
     # --- Tier 3: PATH + registry reconciliation ---
     consulted: list[str] = []
-    uv_bin = shutil.which("uv")
-    if uv_bin is not None:
-        consulted.append("uv tool list")
-        try:
-            result = subprocess.run(
-                [uv_bin, "tool", "list"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                env=_scrubbed_env(),
-                check=False,
-            )
-            if result.returncode == 0 and _uv_tool_list_contains_specify_cli(
-                result.stdout or ""
-            ):
-                method = _InstallMethod.UV_TOOL
-                if include_signals:
-                    return method, _DetectionSignals(
-                        sys_argv0=argv0_resolved,
-                        matched_tier=3,
-                        matched_prefix=None,
-                        editable_marker_seen=False,
-                        installer_registries_consulted=consulted,
-                        resolved_method=method,
-                    )
-                return method
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            pass
-
-    pipx_bin = shutil.which("pipx")
-    if pipx_bin is not None:
-        consulted.append("pipx list --json")
-        try:
-            result = subprocess.run(
-                [pipx_bin, "list", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                env=_scrubbed_env(),
-                check=False,
-            )
-            if result.returncode == 0:
-                payload = json.loads(result.stdout or "")
-                venvs = payload.get("venvs") if isinstance(payload, dict) else None
-                if isinstance(venvs, dict) and "specify-cli" in venvs:
-                    method = _InstallMethod.PIPX
+    if _tier3_registry_lookup_allowed(argv0, argv0_path):
+        uv_bin = shutil.which("uv")
+        if uv_bin is not None:
+            consulted.append("uv tool list")
+            try:
+                result = subprocess.run(
+                    [uv_bin, "tool", "list"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    env=_scrubbed_env(),
+                    check=False,
+                )
+                if result.returncode == 0 and _uv_tool_list_contains_specify_cli(
+                    result.stdout or ""
+                ):
+                    method = _InstallMethod.UV_TOOL
                     if include_signals:
                         return method, _DetectionSignals(
                             sys_argv0=argv0_resolved,
@@ -2100,8 +2081,38 @@ def _detect_install_method(
                             resolved_method=method,
                         )
                     return method
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            pass
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                pass
+
+        pipx_bin = shutil.which("pipx")
+        if pipx_bin is not None:
+            consulted.append("pipx list --json")
+            try:
+                result = subprocess.run(
+                    [pipx_bin, "list", "--json"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    env=_scrubbed_env(),
+                    check=False,
+                )
+                if result.returncode == 0:
+                    payload = json.loads(result.stdout or "")
+                    venvs = payload.get("venvs") if isinstance(payload, dict) else None
+                    if isinstance(venvs, dict) and "specify-cli" in venvs:
+                        method = _InstallMethod.PIPX
+                        if include_signals:
+                            return method, _DetectionSignals(
+                                sys_argv0=argv0_resolved,
+                                matched_tier=3,
+                                matched_prefix=None,
+                                editable_marker_seen=False,
+                                installer_registries_consulted=consulted,
+                                resolved_method=method,
+                            )
+                        return method
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                pass
 
     # Fallthrough
     method = _InstallMethod.UNSUPPORTED
@@ -2437,11 +2448,17 @@ def _emit_failure(
         return
 
     if category == "installer-missing":
-        name = installer_name or "(unknown)"
-        console.print(
-            f"Installer {name} not found on PATH; reinstall it and retry.",
-            soft_wrap=True,
-        )
+        if installer_name and os.path.isabs(installer_name):
+            console.print(
+                f"Installer path {installer_name} no longer exists; reinstall it and retry.",
+                soft_wrap=True,
+            )
+        else:
+            name = installer_name or "(unknown)"
+            console.print(
+                f"Installer {name} not found on PATH; reinstall it and retry.",
+                soft_wrap=True,
+            )
         return
 
     if category == "installer-invalid":
@@ -2684,9 +2701,7 @@ def self_upgrade(
     completed = _run_installer(plan)
 
     if completed is None:
-        installer_name = (
-            Path(plan.installer_argv[0]).name if plan.installer_argv else None
-        )
+        installer_name = plan.installer_argv[0] if plan.installer_argv else None
         _emit_failure("installer-missing", plan=plan, installer_name=installer_name)
         raise typer.Exit(3)
 
