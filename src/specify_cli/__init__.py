@@ -1818,6 +1818,7 @@ _RESOLUTION_FAILURE_CATEGORIES: frozenset[str] = frozenset(
     }
 )
 
+_INSTALLER_INVALID_SENTINEL = 900126
 _INSTALLER_TIMEOUT_SENTINEL = 900124
 
 
@@ -2254,7 +2255,7 @@ def _run_installer(plan: _UpgradePlan) -> subprocess.CompletedProcess | None:
         ):
             return subprocess.CompletedProcess(
                 args=plan.installer_argv,
-                returncode=126,
+                returncode=_INSTALLER_INVALID_SENTINEL,
                 stdout=None,
                 stderr=None,
             )
@@ -2703,7 +2704,7 @@ def self_upgrade(
         _emit_failure("installer-missing", plan=plan, installer_name=installer_name)
         raise typer.Exit(3)
 
-    if completed.returncode == 126:
+    if completed.returncode == _INSTALLER_INVALID_SENTINEL:
         installer_name = plan.installer_argv[0] if plan.installer_argv else None
         _emit_failure("installer-invalid", plan=plan, installer_name=installer_name)
         raise typer.Exit(3)

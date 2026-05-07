@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from specify_cli import (
     _InstallMethod,
+    _INSTALLER_INVALID_SENTINEL,
     _INSTALLER_TIMEOUT_SENTINEL,
     _editable_marker_seen,
     _source_checkout_path,
@@ -879,6 +880,22 @@ class TestInstallerMissing:
             f"Installer path {fake_uv} is not an executable file; fix the path or reinstall it and retry."
             in strip_ansi(result.output)
         )
+
+    def test_real_installer_exit_126_is_not_treated_as_invalid_path(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.7.5"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [_completed_process(126)]
+            result = runner.invoke(app, ["self", "upgrade"])
+        assert result.exit_code == 126
+        out = strip_ansi(result.output)
+        assert "Upgrade failed. Installer exit code: 126." in out
+        assert "not an executable file" not in out
 
     def test_absolute_installer_path_missing_gets_path_specific_message(
         self, uv_tool_argv0, clean_environ, tmp_path
