@@ -380,6 +380,17 @@ class TestAlreadyLatest_UvTool:
         assert "Upgrading specify-cli 0.7.6 → v0.7.5 via uv tool:" in out
         assert mock_run.call_count == 2
 
+    def test_pinned_rc_tag_uses_canonical_version_equality_for_noop(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.shutil.which", return_value="/usr/bin/uv"), patch(
+            "specify_cli._get_installed_version", return_value="1.0.0rc1"
+        ):
+            result = runner.invoke(app, ["self", "upgrade", "--tag", "v1.0.0-rc1"])
+
+        assert result.exit_code == 0
+        assert "Already on requested release: v1.0.0-rc1" in strip_ansi(result.output)
+
 
 class TestDryRun_UvTool:
     """--dry-run preview path + --dry-run combined with --tag."""
@@ -1119,6 +1130,26 @@ class TestVerificationMismatch:
         out = strip_ansi(result.output)
         assert "Verification failed" in out
         assert "(unknown) (expected v0.7.6)" in out
+
+    def test_verify_accepts_pep440_equivalent_rc_version(
+        self,
+        uv_tool_argv0,
+        clean_environ,
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli.subprocess.run") as mock_run, patch(
+            "specify_cli._get_installed_version", return_value="0.9.0"
+        ):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v9.9.9"})
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(0, stdout="specify 1.0.0rc1\n"),
+            ]
+            result = runner.invoke(app, ["self", "upgrade", "--tag", "v1.0.0-rc1"])
+
+        assert result.exit_code == 0
+        assert "Upgraded specify-cli: 0.9.0 → 1.0.0rc1" in strip_ansi(result.output)
 
     def test_verify_uses_current_entrypoint_when_not_on_path(
         self,

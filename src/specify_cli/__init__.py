@@ -1744,6 +1744,15 @@ def _normalize_tag(tag: str) -> str:
     return tag[1:] if tag.startswith("v") else tag
 
 
+def _canonicalize_version_text(value: str) -> str:
+    """Normalize version-like text for equality checks when parseable."""
+    normalized = _normalize_tag(value)
+    try:
+        return str(Version(normalized))
+    except InvalidVersion:
+        return normalized
+
+
 def _render_argv(argv: list[str]) -> str:
     """Render argv for copy/paste on the current platform."""
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
@@ -2677,15 +2686,20 @@ def self_upgrade(
         raise typer.Exit(0)
 
     # No-op success when the user is already on the latest tag.
-    latest_normalized = _normalize_tag(plan.target_tag)
+    target_canonical = _canonicalize_version_text(plan.target_tag)
+    current_canonical = (
+        _canonicalize_version_text(plan.current_version)
+        if plan.current_version != "unknown"
+        else "unknown"
+    )
     if plan.current_version != "unknown":
-        if tag is None and not _is_newer(latest_normalized, plan.current_version):
-            if plan.current_version == latest_normalized:
+        if tag is None and not _is_newer(target_canonical, plan.current_version):
+            if current_canonical == target_canonical:
                 console.print(f"Already on latest release: {plan.target_tag}")
             else:
                 console.print(f"Already on latest release or newer: {plan.current_version}")
             raise typer.Exit(0)
-        if tag is not None and plan.current_version == latest_normalized:
+        if tag is not None and current_canonical == target_canonical:
             console.print(f"Already on requested release: {plan.target_tag}")
             raise typer.Exit(0)
 
@@ -2728,7 +2742,11 @@ def self_upgrade(
     # pre-upgrade module, so importlib.metadata would lie. A fresh `specify
     # --version` is the only signal that the new binary is actually live.
     verified = _verify_upgrade(plan)
-    if verified is None or _normalize_tag(plan.target_tag) != verified:
+    if (
+        verified is None
+        or _canonicalize_version_text(plan.target_tag)
+        != _canonicalize_version_text(verified)
+    ):
         _emit_failure(
             "verification-mismatch",
             plan=plan,
