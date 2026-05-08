@@ -104,8 +104,8 @@ specify self upgrade --dry-run
 # Upgrade in place to the latest stable release (auto-detects uv tool vs pipx install)
 specify self upgrade
 
-# Or pin a specific release tag
-specify self upgrade --tag vX.Y.Z
+# Or pin a specific release tag (replace with your desired release tag)
+specify self upgrade --tag v0.8.6
 ```
 
 Bare `specify self upgrade` executes immediately, matching the `pip install -U` / `uv tool upgrade` / `npm update` convention. `uvx`-ephemeral runs and source checkouts are detected and produce path-specific guidance instead of running an installer. Set `SPECIFY_UPGRADE_TIMEOUT_SECS` to cap how long the installer subprocess may run (default: no timeout — interrupt with `Ctrl+C` if needed).

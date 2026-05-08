@@ -1753,6 +1753,20 @@ def _canonicalize_version_text(value: str) -> str:
         return normalized
 
 
+def _stable_release_tag_for_version(version_text: str) -> str | None:
+    """Return `vX.Y.Z` only for exact stable release versions."""
+    try:
+        parsed = Version(version_text)
+    except InvalidVersion:
+        return None
+    if parsed.pre or parsed.post or parsed.dev or parsed.local:
+        return None
+    release = parsed.release
+    if len(release) != 3:
+        return None
+    return f"v{release[0]}.{release[1]}.{release[2]}"
+
+
 def _render_argv(argv: list[str]) -> str:
     """Render argv for copy/paste on the current platform."""
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
@@ -2425,14 +2439,20 @@ def _rollback_hint(plan: _UpgradePlan) -> str:
             "Could not determine the previous version; "
             "reinstall manually from: https://github.com/github/spec-kit/releases"
         )
+    rollback_tag = _stable_release_tag_for_version(plan.pre_upgrade_snapshot)
+    if rollback_tag is None:
+        return (
+            "Previous version was not an exact stable release tag; "
+            "reinstall manually from: https://github.com/github/spec-kit/releases"
+        )
     if plan.method == _InstallMethod.PIPX:
         return (
             f"To pin back to the previous version: pipx install --force "
-            f"git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot}"
+            f"git+https://github.com/github/spec-kit.git@{rollback_tag}"
         )
     return (
         f"To pin back to the previous version: uv tool install specify-cli --force "
-        f"--from git+https://github.com/github/spec-kit.git@v{plan.pre_upgrade_snapshot}"
+        f"--from git+https://github.com/github/spec-kit.git@{rollback_tag}"
     )
 
 
