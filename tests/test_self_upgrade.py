@@ -791,12 +791,15 @@ class TestUnsupported:
         assert "Could not identify your install method automatically" in out
         assert (
             "uv tool install specify-cli --force --from "
-            "git+https://github.com/github/spec-kit.git"
+            "git+https://github.com/github/spec-kit.git@vX.Y.Z"
         ) in out
-        assert "pipx install --force git+https://github.com/github/spec-kit.git" in out
+        assert (
+            "pipx install --force git+https://github.com/github/spec-kit.git@vX.Y.Z"
+            in out
+        )
         assert mock_run.call_count == 0
 
-    def test_unsupported_offline_degrades_to_unpinned_manual_commands(
+    def test_unsupported_offline_degrades_to_placeholder_manual_commands(
         self,
         unsupported_argv0,
         clean_environ,
@@ -814,9 +817,12 @@ class TestUnsupported:
         assert "Could not identify your install method automatically" in out
         assert (
             "uv tool install specify-cli --force --from "
-            "git+https://github.com/github/spec-kit.git"
+            "git+https://github.com/github/spec-kit.git@vX.Y.Z"
         ) in out
-        assert "pipx install --force git+https://github.com/github/spec-kit.git" in out
+        assert (
+            "pipx install --force git+https://github.com/github/spec-kit.git@vX.Y.Z"
+            in out
+        )
 
 
 class TestDryRun_NonUpgradablePaths:

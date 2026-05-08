@@ -2117,11 +2117,17 @@ def _detect_install_method(
 
 
 _GITHUB_SOURCE_URL = "git+https://github.com/github/spec-kit.git"
+_MANUAL_TAG_PLACEHOLDER = "vX.Y.Z"
 
 
 def _source_spec(target_tag: str | None) -> str:
     """Build a git source spec, optionally pinned to a release tag."""
     return f"{_GITHUB_SOURCE_URL}@{target_tag}" if target_tag else _GITHUB_SOURCE_URL
+
+
+def _manual_source_spec(target_tag: str | None) -> str:
+    """Build a stable-release-oriented source spec for manual guidance."""
+    return f"{_GITHUB_SOURCE_URL}@{target_tag or _MANUAL_TAG_PLACEHOLDER}"
 
 
 def _assemble_installer_argv(
@@ -2389,11 +2395,11 @@ def _emit_guidance(method: _InstallMethod, target_tag: str | None) -> None:
         )
         console.print(
             f"  uv tool install specify-cli --force --from "
-            f"{_source_spec(target_tag)}",
+            f"{_manual_source_spec(target_tag)}",
             soft_wrap=True,
         )
         console.print(
-            f"  pipx install --force {_source_spec(target_tag)}",
+            f"  pipx install --force {_manual_source_spec(target_tag)}",
             soft_wrap=True,
         )
         return
