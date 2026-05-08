@@ -1767,6 +1767,15 @@ def _stable_release_tag_for_version(version_text: str) -> str | None:
     return f"v{release[0]}.{release[1]}.{release[2]}"
 
 
+def _is_comparable_version_text(value: str) -> bool:
+    """Return whether version-like text parses under PEP 440 after tag normalization."""
+    try:
+        Version(_normalize_tag(value))
+        return True
+    except InvalidVersion:
+        return False
+
+
 def _render_argv(argv: list[str]) -> str:
     """Render argv for copy/paste on the current platform."""
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
@@ -2713,7 +2722,12 @@ def self_upgrade(
         else "unknown"
     )
     if plan.current_version != "unknown":
-        if tag is None and not _is_newer(target_canonical, plan.current_version):
+        versions_comparable = _is_comparable_version_text(
+            plan.current_version
+        ) and _is_comparable_version_text(target_canonical)
+        if tag is None and versions_comparable and not _is_newer(
+            target_canonical, plan.current_version
+        ):
             if current_canonical == target_canonical:
                 console.print(f"Already on latest release: {plan.target_tag}")
             else:

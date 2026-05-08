@@ -360,6 +360,27 @@ class TestAlreadyLatest_UvTool:
         assert "Already on latest release or newer: 0.7.7.dev0" in strip_ansi(result.output)
         assert mock_run.call_count == 0
 
+    def test_unparseable_current_version_does_not_false_noop(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli.subprocess.run"
+        ) as mock_run, patch(
+            "specify_cli.shutil.which", return_value="/usr/bin/uv"
+        ), patch("specify_cli._get_installed_version", return_value="release-main"):
+            mock_urlopen.return_value = _mock_urlopen_response({"tag_name": "v0.7.6"})
+            mock_run.side_effect = [
+                _completed_process(0),
+                _completed_process(0, stdout="specify 0.7.6\n"),
+            ]
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 0
+        out = strip_ansi(result.output)
+        assert "Already on latest release" not in out
+        assert "Upgrading specify-cli release-main → v0.7.6 via uv tool:" in out
+        assert mock_run.call_count == 2
+
     def test_pinned_older_tag_still_runs_installer(
         self, uv_tool_argv0, clean_environ
     ):
