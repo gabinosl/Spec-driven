@@ -2647,7 +2647,7 @@ def self_upgrade(
     to preview without mutating anything. See `specify self check` for the
     non-destructive read-only counterpart.
 
-    Detection classifies the runtime into uv-tool / pipx / uvx-ephemeral /
+    Detection classifies the runtime into uv-tool / pipx / uvx (ephemeral) /
     source-checkout / unsupported. Only uv-tool and pipx are upgraded
     automatically; the other three paths print path-specific guidance and
     exit 0.
