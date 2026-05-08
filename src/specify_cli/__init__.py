@@ -2048,6 +2048,7 @@ def _detect_install_method(
     # --- Tier 3: PATH + registry reconciliation ---
     consulted: list[str] = []
     if _tier3_registry_lookup_allowed(argv0, argv0_path):
+        uv_tool_match = False
         uv_bin = shutil.which("uv")
         if uv_bin is not None:
             consulted.append("uv tool list")
@@ -2063,20 +2064,11 @@ def _detect_install_method(
                 if result.returncode == 0 and _uv_tool_list_contains_specify_cli(
                     result.stdout or ""
                 ):
-                    method = _InstallMethod.UV_TOOL
-                    if include_signals:
-                        return method, _DetectionSignals(
-                            sys_argv0=argv0_resolved,
-                            matched_tier=3,
-                            matched_prefix=None,
-                            editable_marker_seen=False,
-                            installer_registries_consulted=consulted,
-                            resolved_method=method,
-                        )
-                    return method
+                    uv_tool_match = True
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 pass
 
+        pipx_match = False
         pipx_bin = shutil.which("pipx")
         if pipx_bin is not None:
             consulted.append("pipx list --json")
@@ -2093,19 +2085,22 @@ def _detect_install_method(
                     payload = json.loads(result.stdout or "")
                     venvs = payload.get("venvs") if isinstance(payload, dict) else None
                     if isinstance(venvs, dict) and "specify-cli" in venvs:
-                        method = _InstallMethod.PIPX
-                        if include_signals:
-                            return method, _DetectionSignals(
-                                sys_argv0=argv0_resolved,
-                                matched_tier=3,
-                                matched_prefix=None,
-                                editable_marker_seen=False,
-                                installer_registries_consulted=consulted,
-                                resolved_method=method,
-                            )
-                        return method
+                        pipx_match = True
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 pass
+
+        if uv_tool_match ^ pipx_match:
+            method = _InstallMethod.UV_TOOL if uv_tool_match else _InstallMethod.PIPX
+            if include_signals:
+                return method, _DetectionSignals(
+                    sys_argv0=argv0_resolved,
+                    matched_tier=3,
+                    matched_prefix=None,
+                    editable_marker_seen=False,
+                    installer_registries_consulted=consulted,
+                    resolved_method=method,
+                )
+            return method
 
     # Fallthrough
     method = _InstallMethod.UNSUPPORTED

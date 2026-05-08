@@ -514,6 +514,47 @@ class TestDetection_Pipx:
             method = _detect_install_method()
         assert method == _InstallMethod.UNSUPPORTED
 
+    def test_tier3_both_uv_tool_and_pipx_match_is_treated_as_unsupported(
+        self,
+        monkeypatch,
+    ):
+        monkeypatch.setattr("sys.argv", ["specify"])
+
+        def fake_which(name):
+            if name == "uv":
+                return "/usr/bin/uv"
+            if name == "pipx":
+                return "/usr/bin/pipx"
+            return None
+
+        def fake_run(argv, *args, **kwargs):
+            if argv[:3] == ["/usr/bin/uv", "tool", "list"]:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout="specify-cli v0.7.6\n",
+                    stderr="",
+                )
+            if argv[:3] == ["/usr/bin/pipx", "list", "--json"]:
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout='{"venvs":{"specify-cli":{}}}',
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=1, stdout="", stderr=""
+            )
+
+        with patch("specify_cli.shutil.which", side_effect=fake_which), patch(
+            "specify_cli.subprocess.run", side_effect=fake_run
+        ), patch("specify_cli._editable_marker_seen", return_value=False):
+            method, signals = _detect_install_method(include_signals=True)
+        assert method == _InstallMethod.UNSUPPORTED
+        assert signals.matched_tier is None
+        assert "uv tool list" in signals.installer_registries_consulted
+        assert "pipx list --json" in signals.installer_registries_consulted
+
 
 class TestEditableInstallMetadata:
     def test_direct_url_editable_install_marks_source_checkout(self, tmp_path):
